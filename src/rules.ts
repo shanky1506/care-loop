@@ -28,12 +28,14 @@ export const rankSuppliers = <T extends { id: number; days: number }>(xs: T[]) =
 // ---------- evidence ----------
 
 const norm = (s: string) =>
-  s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9$.'"]+/g, " ").trim();
+  s.toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9$.']+/g, " ").trim();
 
 /** A quote is only accepted as evidence if it really appears in the source text. */
 export function quoteIsInText(quote: string | null | undefined, text: string): boolean {
-  if (!quote || norm(quote).length < 4) return false;
-  return norm(text).includes(norm(quote));
+  // Models often wrap a correct quote in quotation marks; strip them first.
+  const q = quote?.trim().replace(/^["'“”‘’`]+|["'“”‘’`]+$/g, "");
+  if (!q || norm(q).length < 4) return false;
+  return norm(text).includes(norm(q));
 }
 
 export type YesNo = "yes" | "no" | "unknown";

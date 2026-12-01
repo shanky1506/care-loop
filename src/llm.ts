@@ -9,15 +9,22 @@ import { generateText, Output } from "ai";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import type { z } from "zod";
 
-export const MODEL = process.env.CARE_LOOP_MODEL ?? "openai/gpt-oss-20b";
+export const MODEL = process.env.CARE_LOOP_MODEL ?? "openai/gpt-6-luna";
 let offline = false;
 let calls = 0;
+let tokensIn = 0;
+let tokensOut = 0;
 
 export function setOffline(v: boolean) {
   offline = v;
 }
 export const isOffline = () => offline;
 export const callCount = () => calls;
+export const tokenCount = () => ({ in: tokensIn, out: tokensOut });
+const count = (u: { inputTokens?: number; outputTokens?: number }) => {
+  tokensIn += u.inputTokens ?? 0;
+  tokensOut += u.outputTokens ?? 0;
+};
 
 function model() {
   const apiKey = process.env.OPENROUTER_API_KEY;
@@ -37,13 +44,14 @@ export async function extract<S extends z.ZodType>(
   let lastErr: unknown;
   for (let i = 0; i < 2; i++) {
     try {
-      const { output } = await generateText({
+      const { output, usage } = await generateText({
         model: model(),
         system,
         prompt,
         temperature: 0,
         output: Output.object({ schema }),
       });
+      count(usage);
       return schema.parse(output);
     } catch (e) {
       lastErr = e;
@@ -56,6 +64,7 @@ export async function extract<S extends z.ZodType>(
 export async function write(system: string, prompt: string, stub: () => string): Promise<string> {
   calls++;
   if (offline) return stub();
-  const { text } = await generateText({ model: model(), system, prompt, temperature: 0.4 });
+  const { text, usage } = await generateText({ model: model(), system, prompt, temperature: 0.4 });
+  count(usage);
   return text.trim();
 }

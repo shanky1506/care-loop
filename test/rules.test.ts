@@ -34,6 +34,9 @@ test("order validator: accepts a complete K0001 order, rejects K0003 and missing
 test("evidence: a fact survives only if its quote is in the transcript and holds its number", () => {
   const t = "Rep: Yes, we're taking new Medicare patients.\nRep: We can deliver within 3 business days of getting a signed order.";
   assert.deepEqual(R.verifyFact({ value: "yes", evidence: "we're taking new Medicare patients" }, t).value, "yes");
+  // Seen from gpt-oss-20b: a correct quote wrapped in quotation marks.
+  assert.deepEqual(R.verifyFact({ value: "yes", evidence: "\"Yes, we’re taking new Medicare patients.\"" }, t).value, "yes");
+  assert.deepEqual(R.verifyFact({ value: "yes", evidence: "‘we're taking new Medicare patients’" }, t).value, "yes");
   assert.equal(R.verifyFact({ value: "yes", evidence: "we have plenty in stock" }, t).value, "unknown");
   assert.equal(R.verifyFact({ value: 3, evidence: "deliver within 3 business days" }, t).value, 3);
   assert.equal(R.verifyFact({ value: 2, evidence: "deliver within 3 business days" }, t).value, null);

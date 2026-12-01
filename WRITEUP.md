@@ -28,7 +28,7 @@ I built the whole loop end to end rather than one piece in depth. The brief's fa
 | Eleanor's replies | Yes, sorted into 5 categories | A rule maps each category to an action. Medical or distress always escalates |
 | Handoff brief | Yes | Written from the event log and state. Only the human reads it |
 
-The model is `openai/gpt-oss-20b` through OpenRouter. It's the cheapest mainstream model there with reliable structured outputs. The checks are what make a cheap model safe here, and the model can be swapped with one env var.
+The model is `openai/gpt-6-luna` through OpenRouter: OpenAI's smallest current model, with native structured outputs, at $0.10 per million input tokens and $0.50 per million output tokens. I started on `gpt-oss-20b`, which is even cheaper, but in about 1 of 6 calls it wrapped its evidence quotes in quotation marks; the evidence check now strips those. The checks are what make a small model safe here, and `CARE_LOOP_MODEL` swaps it with one env var.
 
 **When a human is pulled in:** no supplier left; the order is still not in hand after the follow-up ladder; the order is wrong twice or not corrected; the supplier's code doesn't match the order; a delivery date can't be confirmed; Eleanor is silent after 3 texts; or she replies with anything medical, a reschedule, or something unknown. Every escalation writes a brief: what happened, what was tried, what's needed, and the recommended action. Loops that aren't blocked keep running.
 

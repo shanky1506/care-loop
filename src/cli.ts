@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Engine, fmtLine, type LogLine } from "./engine.ts";
-import { MODEL, callCount, setOffline } from "./llm.ts";
+import { MODEL, callCount, setOffline, tokenCount } from "./llm.ts";
 import type { Scenario } from "./mock.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -38,6 +38,7 @@ for (const s of chosen) {
   console.log(`\n=== ${s.name}: ${s.description}`);
   console.log(`    model: ${offline ? "OFFLINE STUBS (no LLM calls)" : MODEL} · every external party is [MOCK]\n`);
   const before = callCount();
+  const tok0 = tokenCount();
   const e = new Engine(s, (l) => console.log(paint(l, fmtLine(l, showDetail(l)))));
   await e.run();
 
@@ -51,6 +52,6 @@ for (const s of chosen) {
   console.log(
     `\n--- ${s.name}: ${e.outcome === "delivered" ? "DELIVERED" : "WAITING ON A PERSON"} · ${e.escalations.length} escalation(s) · ` +
       `sim ${fmtLine(e.log[0]).slice(0, 15)} → ${fmtLine(e.log.at(-1)!).slice(0, 15)} · ${tags.join(", ")} · ` +
-      `${callCount() - before} LLM call(s) · out/${s.name}/`,
+      `${callCount() - before} LLM call(s), ${tokenCount().in - tok0.in} in / ${tokenCount().out - tok0.out} out tokens · out/${s.name}/`,
   );
 }
