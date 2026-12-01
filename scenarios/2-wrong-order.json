@@ -1,0 +1,7 @@
+{
+  "name": "wrong-order",
+  "description": "Dr. Chen signs an order for a lightweight wheelchair (K0003). The system catches it before any claim, requests a correction, and gets a fixed K0001 order back.",
+  "suppliers": { "1": { "deliveryDays": 3 }, "2": { "deliveryDays": 4 } },
+  "pcp": { "lostRequests": 0, "signOnNudge": 1, "orders": ["K0003", "K0001"] },
+  "patient": { "replies": ["confirm"] }
+}

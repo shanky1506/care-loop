@@ -1,0 +1,130 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import * as R from "../src/rules.ts";
+import { addBusinessHours, nextOpen, stamp } from "../src/clock.ts";
+import { Engine } from "../src/engine.ts";
+import { setOffline } from "../src/llm.ts";
+import type { Scenario } from "../src/mock.ts";
+
+const goodOrder: R.OrderFacts = {
+  patient_name: "Eleanor Martinez",
+  order_date: "2026-12-01",
+  item_description: "Standard manual wheelchair",
+  hcpcs_code: "K0001",
+  quantity: 1,
+  practitioner_name: "Sarah Chen, MD",
+  practitioner_npi: "1588012345",
+  signed: "yes",
+};
+const expected = { patient: "Eleanor Martinez", hcpcs: "K0001" };
+
+test("order validator: accepts a complete K0001 order, rejects K0003 and missing signature", () => {
+  assert.deepEqual(R.validateOrder(goodOrder, expected), []);
+  const k3 = R.validateOrder({ ...goodOrder, hcpcs_code: "K0003", item_description: "Lightweight manual wheelchair" }, expected);
+  assert.equal(k3.length, 2);
+  assert.match(k3[0], /K0003/);
+  // Right code but the description says lightweight: still wrong.
+  assert.equal(R.validateOrder({ ...goodOrder, item_description: "Standard lightweight wheelchair" }, expected).length, 1);
+  assert.match(R.validateOrder({ ...goodOrder, signed: "unknown" }, expected)[0], /signature/);
+  assert.match(R.validateOrder({ ...goodOrder, practitioner_npi: "158801234" }, expected)[0], /NPI/);
+});
+
+test("evidence: a fact survives only if its quote is in the transcript and holds its number", () => {
+  const t = "Rep: Yes, we're taking new Medicare patients.\nRep: We can deliver within 3 business days of getting a signed order.";
+  assert.deepEqual(R.verifyFact({ value: "yes", evidence: "we're taking new Medicare patients" }, t).value, "yes");
+  assert.equal(R.verifyFact({ value: "yes", evidence: "we have plenty in stock" }, t).value, "unknown");
+  assert.equal(R.verifyFact({ value: 3, evidence: "deliver within 3 business days" }, t).value, 3);
+  assert.equal(R.verifyFact({ value: 2, evidence: "deliver within 3 business days" }, t).value, null);
+});
+
+test("qualify: any 'no' disqualifies; unknowns and a share that isn't 20% are unclear", () => {
+  const yes = { value: "yes" as const, evidence: "x" };
+  const f: R.SupplierFacts = {
+    taking_new_medicare_patients: yes,
+    k0001_in_stock: yes,
+    accepts_assignment: yes,
+    delivers_to_patient_area: yes,
+    earliest_delivery_business_days: { value: 3, evidence: "x" },
+    monthly_approved_amount: { value: 28.4, evidence: "x" },
+    patient_monthly_share: { value: 5.68, evidence: "x" },
+  };
+  assert.equal(R.qualify(f).verdict, "qualified");
+  assert.deepEqual(R.qualify({ ...f, k0001_in_stock: { value: "no", evidence: "x" } }), { verdict: "disqualified", reason: "K0001 not in stock" });
+  assert.equal(R.qualify({ ...f, accepts_assignment: { value: "unknown", evidence: null } }).verdict, "unclear");
+  assert.equal(R.qualify({ ...f, patient_monthly_share: { value: 14.2, evidence: "x" } }).verdict, "unclear");
+});
+
+test("number guard: flags invented amounts and dates, allows the ones in the facts", () => {
+  const facts = { delivery_date: "Friday, December 4", monthly_share_usd: "5.68" };
+  assert.deepEqual(R.strayNumbers("Your share is $5.68 a month, delivery Friday December 4.", facts), []);
+  assert.deepEqual(R.strayNumbers("Your share is $5.68 a month after the $257 deductible.", facts), [257]);
+  assert.deepEqual(R.strayNumbers("Delivery is Dec 5.", facts), [5]);
+});
+
+test("clock: business hours skip nights and weekends", () => {
+  assert.equal(stamp(nextOpen(new Date("2026-12-04T18:00:00Z"))), "Mon 12/07 09:00"); // Fri evening
+  assert.equal(stamp(addBusinessHours(new Date("2026-12-04T15:00:00Z"), 4)), "Mon 12/07 11:00");
+  assert.equal(stamp(addBusinessHours(new Date("2026-12-01T13:00:00Z"), 4)), "Wed 12/02 09:00");
+});
+
+test("supplier retry policy: 3 attempts, then drop", () => {
+  assert.deepEqual([1, 2, 3].map(R.afterNoAnswer), ["retry", "retry", "drop"]);
+});
+
+// End-to-end on the mock world, with LLM calls replaced by stubs.
+setOffline(true);
+const dir = join(import.meta.dirname, "..", "scenarios");
+const scenarios: Record<string, Scenario> = Object.fromEntries(
+  readdirSync(dir).map((f) => {
+    const s = JSON.parse(readFileSync(join(dir, f), "utf8")) as Scenario;
+    return [s.name, s];
+  }),
+);
+const run = async (name: string) => {
+  const e = new Engine(scenarios[name]);
+  await e.run();
+  return e;
+};
+
+test("scenario realistic: delivered by the soonest qualified supplier, no human", async () => {
+  const e = await run("realistic");
+  assert.equal(e.outcome, "delivered");
+  assert.equal(e.escalations.length, 0);
+  assert.equal(e.match.supplier, 7);
+  const status = Object.groupBy(e.suppliers, (s) => s.status);
+  assert.deepEqual(status.qualified?.map((s) => s.id), [7, 9]);
+  assert.deepEqual(status.retry?.map((s) => s.id), [1, 3, 5]);
+  assert.equal(status.disqualified?.length, 4);
+});
+
+test("scenario wrong-order: K0003 rejected, corrected K0001 order delivered", async () => {
+  const e = await run("wrong-order");
+  assert.equal(e.outcome, "delivered");
+  assert.equal(e.order.wrongVersions, 1);
+  assert.equal(e.order.code, "K0001");
+});
+
+test("scenario lost-order: resends, then escalates once; no delivery", async () => {
+  const e = await run("lost-order");
+  assert.equal(e.outcome, "open");
+  assert.equal(e.escalations.length, 1);
+  assert.match(e.escalations[0].reason, /Written order/);
+  assert.equal(e.order.requestsSent, 4);
+});
+
+test("scenario silent-supplier: backup takes over", async () => {
+  const e = await run("silent-supplier");
+  assert.equal(e.outcome, "delivered");
+  assert.equal(e.suppliers[0].status, "silent");
+  assert.equal(e.match.supplier, 2);
+});
+
+test("scenario patient-quiet: cost explained with the quoted number, then escalated", async () => {
+  const e = await run("patient-quiet");
+  assert.equal(e.escalations.length, 1);
+  assert.match(e.escalations[0].reason, /not replied/);
+  const explain = e.patient.sms.find((m) => m.kind === "explain_cost");
+  assert.match(explain!.text, /\$5\.68/);
+});

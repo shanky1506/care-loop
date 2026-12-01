@@ -1,0 +1,17 @@
+{
+  "name": "realistic",
+  "description": "Messy but normal: 3 suppliers don't pick up, 2 not taking new patients, 1 out of stock, 1 outside her area, 2 qualify. Order signed after one nudge. No human needed.",
+  "suppliers": {
+    "1": { "pickup": [false], "newPatients": false },
+    "2": { "newPatients": false },
+    "3": { "pickup": [false, false, false] },
+    "4": { "inStock": false },
+    "5": { "pickup": [false], "deliveryDays": 2 },
+    "6": { "newPatients": false },
+    "7": { "deliveryDays": 3, "approved": 28.4 },
+    "8": { "servesArea": false },
+    "9": { "deliveryDays": 5, "approved": 28.4 }
+  },
+  "pcp": { "lostRequests": 0, "signOnNudge": 2, "orders": ["K0001"] },
+  "patient": { "replies": ["confirm"] }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "lost-order",
+  "description": "The order request falls in a hole: the office keeps saying it never arrived. Resend and nudge on a schedule, then escalate with a brief once the deadline passes.",
+  "suppliers": { "1": {}, "2": { "inStock": false }, "3": {} },
+  "pcp": { "lostRequests": 99, "signOnNudge": null, "orders": [] },
+  "patient": { "replies": ["confirm"] }
+}

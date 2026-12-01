@@ -1,0 +1,7 @@
+{
+  "name": "silent-supplier",
+  "description": "The fastest supplier says yes, then never calls back with a date. The live backup takes over and delivery is rebooked.",
+  "suppliers": { "1": { "deliveryDays": 2, "afterYes": "silent" }, "2": { "deliveryDays": 4 } },
+  "pcp": { "lostRequests": 0, "signOnNudge": 1, "orders": ["K0001"] },
+  "patient": { "replies": ["confirm"] }
+}

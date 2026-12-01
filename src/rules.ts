@@ -1,0 +1,155 @@
+// Deterministic policy. Every decision the engine makes comes from here or
+// from engine.ts; the LLM never decides what happens next.
+
+export const POLICY = {
+  supplierCallMinutes: 15,
+  supplierRetryBusinessHours: 4,
+  supplierMaxAttempts: 3,
+  qualifiedSuppliersWanted: 2, // a primary plus a live backup
+  orderNudgeScheduleBusinessDays: [1, 2, 2], // 3 nudges over ~5 business days, then escalate
+  orderMaxWrongVersions: 2, // second wrong order -> human
+  supplierConfirmWithinBusinessHours: 8, // "yes" must turn into a scheduled date within 1 business day
+  patientRetryBusinessHours: 4,
+  patientMaxUnanswered: 3, // first ask + 2 follow-ups
+  coinsurance: 0.2,
+};
+
+/** After a supplier doesn't pick up: try again later, or give up on them. */
+export const afterNoAnswer = (attempts: number): "retry" | "drop" =>
+  attempts < POLICY.supplierMaxAttempts ? "retry" : "drop";
+
+/** After a call that answered but left blocking facts unclear: call once more, then drop. */
+export const afterUnclear = (unclearCalls: number): "recall" | "drop" => (unclearCalls < 2 ? "recall" : "drop");
+
+/** Supplier preference among qualified ones: soonest delivery, then directory order. */
+export const rankSuppliers = <T extends { id: number; days: number }>(xs: T[]) =>
+  [...xs].sort((a, b) => a.days - b.days || a.id - b.id);
+
+// ---------- evidence ----------
+
+const norm = (s: string) =>
+  s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^a-z0-9$.'"]+/g, " ").trim();
+
+/** A quote is only accepted as evidence if it really appears in the source text. */
+export function quoteIsInText(quote: string | null | undefined, text: string): boolean {
+  if (!quote || norm(quote).length < 4) return false;
+  return norm(text).includes(norm(quote));
+}
+
+export type YesNo = "yes" | "no" | "unknown";
+export type Fact<T> = { value: T; evidence: string | null };
+
+/** Drop any extracted fact whose quote is not in the transcript, or whose number is not in its quote. */
+export function verifyFact<T extends YesNo | number | string | null>(f: Fact<T>, text: string): Fact<T> {
+  const unknown = (typeof f.value === "number" || f.value === null ? null : "unknown") as T;
+  if (f.value === "unknown" || f.value === null) return { value: unknown, evidence: null };
+  if (!quoteIsInText(f.evidence, text)) return { value: unknown, evidence: null };
+  if (typeof f.value === "number" && !numbersIn(f.evidence!).includes(f.value)) return { value: unknown, evidence: null };
+  return f;
+}
+
+// ---------- supplier qualification ----------
+
+export type SupplierFacts = {
+  taking_new_medicare_patients: Fact<YesNo>;
+  k0001_in_stock: Fact<YesNo>;
+  accepts_assignment: Fact<YesNo>;
+  delivers_to_patient_area: Fact<YesNo>;
+  earliest_delivery_business_days: Fact<number | null>;
+  monthly_approved_amount: Fact<number | null>;
+  patient_monthly_share: Fact<number | null>;
+};
+
+export type Qualification =
+  | { verdict: "qualified" }
+  | { verdict: "disqualified"; reason: string }
+  | { verdict: "unclear"; missing: string[] };
+
+const BLOCKING: [keyof SupplierFacts, string][] = [
+  ["taking_new_medicare_patients", "not taking new Medicare patients"],
+  ["k0001_in_stock", "K0001 not in stock"],
+  ["accepts_assignment", "does not accept Medicare assignment"],
+  ["delivers_to_patient_area", "does not deliver to her area"],
+];
+
+export function qualify(f: SupplierFacts): Qualification {
+  for (const [k, reason] of BLOCKING) if (f[k].value === "no") return { verdict: "disqualified", reason };
+  const missing: string[] = BLOCKING.filter(([k]) => f[k].value !== "yes").map(([k]) => k);
+  for (const k of ["earliest_delivery_business_days", "patient_monthly_share"] as const)
+    if (f[k].value === null) missing.push(k);
+  // The quoted share must be 20% of the quoted approved amount, or we don't trust either number.
+  const a = f.monthly_approved_amount.value;
+  const s = f.patient_monthly_share.value;
+  if (a !== null && s !== null && Math.abs(a * POLICY.coinsurance - s) > 1) missing.push("patient_monthly_share (not 20% of approved)");
+  return missing.length ? { verdict: "unclear", missing } : { verdict: "qualified" };
+}
+
+// ---------- written order (Medicare standard written order elements) ----------
+
+export type OrderFacts = {
+  patient_name: string | null;
+  order_date: string | null; // YYYY-MM-DD
+  item_description: string | null;
+  hcpcs_code: string | null;
+  quantity: number | null;
+  practitioner_name: string | null;
+  practitioner_npi: string | null;
+  signed: YesNo;
+};
+
+export function validateOrder(o: OrderFacts, expected: { patient: string; hcpcs: string }): string[] {
+  const problems: string[] = [];
+  if (!o.patient_name || norm(o.patient_name) !== norm(expected.patient))
+    problems.push(`patient name must be "${expected.patient}" (got "${o.patient_name ?? "missing"}")`);
+  if (!o.order_date || !/^\d{4}-\d{2}-\d{2}$/.test(o.order_date)) problems.push("order date is missing");
+  if (o.hcpcs_code?.toUpperCase() !== expected.hcpcs)
+    problems.push(`item must be ${expected.hcpcs} standard manual wheelchair (got ${o.hcpcs_code ?? "no code"})`);
+  if (!o.item_description || !/standard/i.test(o.item_description) || /lightweight|heavy ?duty|power/i.test(o.item_description))
+    problems.push(`description must say standard manual wheelchair (got "${o.item_description ?? "missing"}")`);
+  if (o.quantity !== 1) problems.push("quantity must be 1");
+  if (!o.practitioner_name) problems.push("practitioner name is missing");
+  if (!o.practitioner_npi || !/^\d{10}$/.test(o.practitioner_npi)) problems.push("practitioner NPI must be 10 digits");
+  if (o.signed !== "yes") problems.push("practitioner signature is missing");
+  return problems;
+}
+
+/** The claim must carry the same code as the signed order. */
+export const claimCodeMatches = (orderCode: string, claimCode: string | null) =>
+  !!claimCode && orderCode.toUpperCase() === claimCode.toUpperCase();
+
+// ---------- patient cost ----------
+
+export function patientCost(share: number) {
+  return {
+    monthly_share_usd: share.toFixed(2),
+    note: "Medicare rents a standard wheelchair month to month; she pays 20% of each month's Medicare-approved amount, plus any part of her yearly Part B deductible she has not met yet. She has no supplemental plan to cover it.",
+  };
+}
+
+// ---------- outbound message guard ----------
+
+/** All numbers in a text, normalized ("$56.80" -> 56.8, "Dec 3" -> 3). */
+export function numbersIn(text: string): number[] {
+  return [...text.replace(/(\d),(\d{3})/g, "$1$2").matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+}
+
+/**
+ * Rejects a model-written patient message that contains any number not in the
+ * facts it was given (amounts, dates, phone numbers). Returns the stray numbers.
+ */
+export function strayNumbers(message: string, facts: unknown): number[] {
+  const allowed = new Set(numbersIn(JSON.stringify(facts)));
+  return [...new Set(numbersIn(message))].filter((n) => !allowed.has(n));
+}
+
+// ---------- patient replies ----------
+
+export type ReplyIntent = "confirm" | "cost_confused" | "reschedule" | "medical_or_distress" | "other";
+
+export const REPLY_ACTION: Record<ReplyIntent, "mark_confirmed" | "explain_cost" | "escalate"> = {
+  confirm: "mark_confirmed",
+  cost_confused: "explain_cost",
+  reschedule: "escalate", // supplier calendar is phone-only; cut for time
+  medical_or_distress: "escalate",
+  other: "escalate",
+};

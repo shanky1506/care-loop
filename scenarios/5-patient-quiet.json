@@ -1,0 +1,7 @@
+{
+  "name": "patient-quiet",
+  "description": "Eleanor is confused about what she owes, gets a plain explanation with the supplier's quoted number, then goes quiet. Two follow-ups, then a human.",
+  "suppliers": { "1": {}, "2": {} },
+  "pcp": { "lostRequests": 0, "signOnNudge": 1, "orders": ["K0001"] },
+  "patient": { "replies": ["cost_confused", null, null, null] }
+}
