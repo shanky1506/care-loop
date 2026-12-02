@@ -92,17 +92,6 @@ const SchedSchema = z.object({
 });
 const ReplySchema = z.object({ intent: z.enum(["confirm", "cost_confused", "reschedule", "medical_or_distress", "other"]) });
 
-/** What a supplier call reads as when the model fails: nothing known, so the rules call back. */
-const UNKNOWN_SUPPLIER_FACTS: SupplierFacts = {
-  taking_new_medicare_patients: { value: "unknown", evidence: null },
-  k0001_in_stock: { value: "unknown", evidence: null },
-  accepts_assignment: { value: "unknown", evidence: null },
-  delivers_to_patient_area: { value: "unknown", evidence: null },
-  earliest_delivery_business_days: { value: null, evidence: null },
-  monthly_approved_amount: { value: null, evidence: null },
-  patient_monthly_share: { value: null, evidence: null },
-};
-
 const DONT_GUESS = "Do not infer or guess. If the text does not clearly say it, use \"unknown\" (or null) and evidence null.";
 const PROMPTS = {
   supplier:
@@ -241,13 +230,17 @@ export class Engine {
       this.line("RULE", `No automatic work left. Case waits on a person (${this.escalations.length} item(s) in the care-advocate inbox).`);
   }
 
-  /** LLM extraction with a safe fallback: if the model fails, every field is unknown. */
-  private async read<S extends z.ZodType>(what: string, schema: S, system: string, text: string, stub: z.infer<S>, fallback: z.infer<S>) {
+  /**
+   * LLM extraction, or null if the model fails. Callers treat null as "we couldn't
+   * read it", never as an answer: a failed read must not look like a wrong order
+   * or an unclear supplier.
+   */
+  private async read<S extends z.ZodType>(what: string, schema: S, system: string, text: string, stub: z.infer<S>): Promise<z.infer<S> | null> {
     try {
       return await extract(schema, system, text, () => stub);
     } catch (e) {
-      this.line("RULE", `Could not read the ${what} (${errorText(e)}); treating it as unknown.`);
-      return fallback;
+      this.line("RULE", `Could not read the ${what} (${errorText(e)}).`);
+      return null;
     }
   }
 
@@ -286,21 +279,14 @@ export class Engine {
     const call = await this.world.callSupplier(s.id, SUPPLIER_SCRIPT);
     if (!call.answered) {
       this.line("MOCK", `Called ${s.name} ${SUPPLIERS[s.id - 1].phone}: no answer (attempt ${s.attempts}).`);
-      if (afterNoAnswer(s.attempts) === "retry") {
-        s.status = "retry";
-        s.nextDue = addBusinessHours(this.now, POLICY.supplierRetryBusinessHours);
-        this.line("RULE", `Retry ${s.name} at ${stamp(s.nextDue)}.`);
-      } else {
-        s.status = "dropped";
-        s.reason = `no answer after ${s.attempts} attempts`;
-        this.line("RULE", `Drop ${s.name}: ${s.reason}.`);
-      }
-      return;
+      return this.retryOrDrop(s, "no answer");
     }
     this.line("MOCK", `Called ${s.name}: answered.`, call.transcript);
 
     // The model reads the call; then every fact must prove itself against what the rep said.
-    const raw = await this.read("supplier call", SupplierSchema, PROMPTS.supplier, call.transcript, call.stub, UNKNOWN_SUPPLIER_FACTS);
+    const raw = await this.read("supplier call", SupplierSchema, PROMPTS.supplier, call.transcript, call.stub);
+    // Our failure, not the supplier's: retry like a missed call, don't count it as unclear.
+    if (!raw) return this.retryOrDrop(s, "call could not be read");
     const repSaid = theirWords(call.transcript);
     const keys = Object.keys(raw) as (keyof SupplierFacts)[];
     const facts = Object.fromEntries(
@@ -340,6 +326,19 @@ export class Engine {
     }
   }
 
+  /** After a call that gave us nothing (no answer, or we couldn't read it): try again later, or give up. */
+  private retryOrDrop(s: SupplierState, why: string) {
+    if (afterNoAnswer(s.attempts) === "retry") {
+      s.status = "retry";
+      s.nextDue = addBusinessHours(this.now, POLICY.supplierRetryBusinessHours);
+      this.line("RULE", `Retry ${s.name} at ${stamp(s.nextDue)}.`);
+    } else {
+      s.status = "dropped";
+      s.reason = `${why} after ${s.attempts} attempts`;
+      this.line("RULE", `Drop ${s.name}: ${s.reason}.`);
+    }
+  }
+
   private async suppliersExhausted() {
     this.supplierLoop = "done";
     const n = this.candidates().length;
@@ -372,7 +371,7 @@ export class Engine {
     this.order.checks++;
     const { transcript, stub } = await this.world.callOffice(this.now, ASK_OFFICE);
     this.line("MOCK", `Called ${PCP} (follow-up ${this.order.checks} of ${sched.length}).`, transcript);
-    const reply = await this.read("office call", OfficeSchema, PROMPTS.office, transcript, stub, { order_request_received: "unknown", order_signed: "unknown", evidence: null });
+    const reply = (await this.read("office call", OfficeSchema, PROMPTS.office, transcript, stub)) ?? { order_request_received: "unknown", order_signed: "unknown", evidence: null };
     const quoteFound = quoteIsInText(reply.evidence, theirWords(transcript)) && !quoteIsInText(reply.evidence, ASK_OFFICE);
     const received = quoteFound ? reply.order_request_received : "unknown";
     const signed = quoteFound ? reply.order_signed : "unknown";
@@ -413,16 +412,12 @@ export class Engine {
   private async onOrderDocument(text: string, stub: OrderFacts) {
     this.order.docsReceived++;
     this.line("MOCK", `Fax received from ${CASE.pcp.practice}: signed order (version ${this.order.docsReceived}).`, text);
-    const doc = await this.read("order document", OrderSchema, PROMPTS.order, text, stub, {
-      patient_name: null,
-      order_date: null,
-      item_description: null,
-      hcpcs_code: null,
-      quantity: null,
-      practitioner_name: null,
-      practitioner_npi: null,
-      signed: "unknown",
-    });
+    const doc = await this.read("order document", OrderSchema, PROMPTS.order, text, stub);
+    if (!doc) {
+      // Asking the office to "correct" an order we couldn't read would be wrong; a person reads it.
+      this.order.status = "escalated";
+      return this.escalate("Could not read the faxed order", "Read the fax in the log and check it against a K0001 standard written order.");
+    }
     // Codes the claim depends on must literally appear in the document.
     if (doc.hcpcs_code && !text.toUpperCase().includes(doc.hcpcs_code.toUpperCase())) doc.hcpcs_code = null;
     if (doc.practitioner_npi && !text.includes(doc.practitioner_npi)) doc.practitioner_npi = null;
@@ -499,7 +494,11 @@ export class Engine {
     const s = this.suppliers[id - 1];
     this.line("MOCK", `Inbound call from ${s.name}.`, transcript);
     if (this.match.supplier !== id || this.match.status !== "handed_off") return this.line("RULE", `Ignore: ${s.name} is no longer the active supplier.`);
-    const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(longDate(this.now)), transcript, stub, { delivery_date: null, billing_code: null, evidence: null });
+    const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(longDate(this.now)), transcript, stub);
+    if (!call) {
+      this.match.status = "escalated";
+      return this.escalate(`Could not read ${s.name}'s scheduling call`, `Read the call in the log, or call ${s.name} and confirm the date and billing code.`);
+    }
 
     // Accept the date only if the rep said it, naming its month and day, and it's a plausible weekday.
     const repSaid = theirWords(transcript, false); // they called us; we may not speak at all
@@ -632,7 +631,7 @@ export class Engine {
     this.waitingFor = null;
     this.patient.unanswered = 0;
     this.line("MOCK", "SMS from Eleanor.", text);
-    const { intent } = await this.read("patient reply", ReplySchema, PROMPTS.reply, text, { intent: stub }, { intent: "other" });
+    const { intent } = (await this.read("patient reply", ReplySchema, PROMPTS.reply, text, { intent: stub })) ?? { intent: "other" as const };
     const action = REPLY_ACTION[intent];
     this.line("LLM", `Classified reply → ${intent}`);
     this.line("RULE", `${intent} → ${action}`);

@@ -219,6 +219,10 @@ test("a model outage doesn't crash the case: texts and briefs fall back, reads b
     assert.ok(e.escalations.length >= 1);
     for (const x of e.escalations) assert.match(x.brief, /^What happened:/); // plain brief
     assert.equal(e.suppliers.filter((s) => s.status === "qualified").length, 0); // nothing unread counts as a yes
+    // An unread call is our failure: not an unclear supplier, and not a wrong order to "correct".
+    assert.ok(e.suppliers.every((s) => s.unclear === 0));
+    assert.equal(e.order.wrongVersions, 0);
+    assert.ok(e.escalations.some((x) => /Could not read the faxed order/.test(x.reason)));
   } finally {
     setOffline(true);
     if (key !== undefined) process.env.OPENROUTER_API_KEY = key;
