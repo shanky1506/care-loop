@@ -132,13 +132,6 @@ test("delivery date: the quote must name the month and day of a near-future week
   assert.equal(R.deliveryDateIsBacked("2026-09-08", "Tue Sept. 8th, morning.", new Date("2026-09-01T12:00:00Z")), true);
 });
 
-test("number guard: flags invented amounts and dates, allows the ones in the facts", () => {
-  const facts = { delivery_date: "Friday, December 4", monthly_share_usd: "5.68" };
-  assert.deepEqual(R.strayNumbers("Your share is $5.68 a month, delivery Friday December 4.", facts), []);
-  assert.deepEqual(R.strayNumbers("Your share is $5.68 a month after the $257 deductible.", facts), [257]);
-  assert.deepEqual(R.strayNumbers("Delivery is Dec 5.", facts), [5]);
-});
-
 test("clock: business hours skip nights and weekends", () => {
   assert.equal(stamp(nextOpen(new Date("2026-12-04T18:00:00Z"))), "Mon 12/07 09:00"); // Fri evening
   assert.equal(stamp(addBusinessHours(new Date("2026-12-04T15:00:00Z"), 4)), "Mon 12/07 11:00");
@@ -258,7 +251,6 @@ test("scenario patient-quiet: cost explained with the quoted number, then escala
   assert.match(e.escalations[0].reason, /not replied/);
   const explain = e.patient.sms.find((m) => m.kind === "explain_cost");
   assert.match(explain!.text, /\$5\.68/);
-  // Texts with her cost or delivery date never go through the model.
-  const modelWrote = e.log.filter((l) => l.tag === "LLM" && l.text.startsWith("Wrote SMS")).map((l) => l.text);
-  assert.deepEqual(modelWrote, ["Wrote SMS (intro); number guard passed."]);
+  // No text to Eleanor goes through the model.
+  assert.deepEqual(e.log.filter((l) => l.tag === "LLM" && /SMS/.test(l.text)), []);
 });

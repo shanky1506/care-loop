@@ -1,7 +1,7 @@
 // Case engine. Deterministic state + a timer queue on the simulated clock.
 // Three loops run side by side (suppliers, written order, patient) and meet at
 // the match. Every branch below is a rule; the LLM is only called through
-// `read` (text -> facts, then checked) and `write` (facts -> text, then guarded).
+// `read` (text -> facts, then checked) and `write` (the handoff brief only a person reads).
 
 import { z } from "zod";
 import { START, nextOpen, addBusinessHours, addBusinessDays, addMinutes, stamp, longDate } from "./clock.ts";
@@ -16,11 +16,9 @@ import {
   claimCodeMatches,
   deliveryDateIsBacked,
   hasSignature,
-  patientCost,
   qualify,
   quoteIsInText,
   rankSuppliers,
-  strayNumbers,
   theirWords,
   validateOrder,
   verifyFact,
@@ -114,9 +112,6 @@ const PROMPTS = {
   reply:
     "Classify a text from a 72-year-old patient about her wheelchair delivery. confirm: agrees / will be home. cost_confused: confused or worried about paying. " +
     "reschedule: wants another day. medical_or_distress: injury, pain, emergency, or distress (choose this if it appears at all). other: anything else.",
-  sms:
-    "You write text messages from Care Loop to Eleanor, a 72-year-old Medicare patient. Plain, warm, 2-4 short sentences, no jargon or billing codes. " +
-    "Use only the facts given. Never add or change a number, date, price, percentage, or phone number. If facts include reply_needed, end with it. Output only the message.",
   brief:
     "You write a handoff brief for a care advocate taking over an automated case. Sections: What happened; What was tried; What we need from you; Recommended next action. " +
     "Under 170 words. Use only the facts and log given; do not invent anything.",
@@ -135,12 +130,6 @@ type SupplierState = {
   facts?: SupplierFacts;
 };
 type PatientKind = "intro" | "delivery_booked" | "follow_up" | "explain_cost" | "delivered";
-/**
- * Texts that carry her money or her delivery date go out from a fixed template.
- * The number guard can't tell "$20" (a real number, wrong place) from "$5.68", or
- * catch "your plan covers the rest" in words, so the model doesn't write these.
- */
-const TEMPLATE_ONLY: PatientKind[] = ["delivery_booked", "follow_up", "explain_cost"];
 type TimedEvent = { at: Date; seq: number; label: string; fn: () => unknown };
 
 export class Engine {
@@ -542,71 +531,32 @@ export class Engine {
 
   // ================= patient loop =================
 
-  private patientFacts(kind: PatientKind): { facts: Record<string, unknown>; template: string } {
+  /**
+   * Every text to Eleanor is a fixed template filled from case state; no model
+   * writes to her. A number check can't tell "$20" (a real number, wrong place) from
+   * "$5.68", or catch "your plan covers the rest" written in words.
+   */
+  private patientText(kind: PatientKind): string {
     const s = this.match.supplier ? this.suppliers[this.match.supplier - 1] : null;
-    const share = s?.facts?.patient_monthly_share.value ?? null;
+    const share = s?.facts?.patient_monthly_share.value?.toFixed(2);
     const date = this.match.deliveryDate ? longDate(new Date(`${this.match.deliveryDate}T12:00:00Z`)) : null;
-    const base = { patient_first_name: "Eleanor", from: "Care Loop" };
-    const booked = { ...base, supplier: s?.name, delivery_date: date, ...(share !== null ? patientCost(share) : {}) };
     const reply = "Reply YES if you will be home that day.";
     switch (kind) {
       case "intro":
-        return {
-          facts: { ...base, doctor: "Dr. Chen", item: "standard manual wheelchair", status: "We asked Dr. Chen's office for the written order and are calling suppliers.", her_action: "Nothing yet." },
-          template: "Hi Eleanor, this is Care Loop. We're getting your wheelchair set up: we asked Dr. Chen's office for the written order and we're calling suppliers now. You don't need to do anything yet. We'll text you when delivery is booked.",
-        };
+        return "Hi Eleanor, this is Care Loop. We're getting your wheelchair set up: we asked Dr. Chen's office for the written order and we're calling suppliers now. You don't need to do anything yet. We'll text you when delivery is booked.";
       case "delivery_booked":
-        return {
-          facts: { ...booked, reply_needed: reply },
-          template: `Hi Eleanor, good news: ${s?.name} will bring your wheelchair on ${date}. Medicare pays most of it. Your share is about $${share?.toFixed(2)} a month while you rent it, plus any of your Part B deductible you haven't met this year. ${reply}`,
-        };
+        return `Hi Eleanor, good news: ${s?.name} will bring your wheelchair on ${date}. Medicare pays most of it. Your share is about $${share} a month while you rent it, plus any of your Part B deductible you haven't met this year. ${reply}`;
       case "follow_up":
-        return {
-          facts: { ...booked, reply_needed: reply },
-          template: `Hi Eleanor, just checking you saw our message: ${s?.name} is bringing your wheelchair on ${date}. ${reply}`,
-        };
+        return `Hi Eleanor, just checking you saw our message: ${s?.name} is bringing your wheelchair on ${date}. ${reply}`;
       case "explain_cost":
-        return {
-          facts: { ...booked, medicare_pays_percent: 80, patient_pays_percent: 20, supplemental_plan: "none", reply_needed: reply },
-          template: `Good question, Eleanor. Medicare Part B pays 80% of the approved rental and you pay the other 20%, which is $${share?.toFixed(2)} a month. You don't have a supplemental plan to cover that part. If any of your Part B deductible is left this year, that comes first. ${reply}`,
-        };
+        return `Good question, Eleanor. Medicare Part B pays 80% of the approved rental and you pay the other 20%, which is $${share} a month. You don't have a supplemental plan to cover that part. If any of your Part B deductible is left this year, that comes first. ${reply}`;
       case "delivered":
-        return {
-          facts: { ...base, supplier: s?.name, status: "delivered" },
-          template: `Hi Eleanor, ${s?.name} has delivered your wheelchair. ${s?.name} will bill Medicare, and you'll get a bill for your share. Text us any time if something isn't right.`,
-        };
+        return `Hi Eleanor, ${s?.name} has delivered your wheelchair. ${s?.name} will bill Medicare, and you'll get a bill for your share. Text us any time if something isn't right.`;
     }
-  }
-
-  private async writeGuarded(kind: PatientKind, facts: Record<string, unknown>, template: string) {
-    for (let i = 0; i < 2; i++) {
-      let text: string;
-      try {
-        text = await write(PROMPTS.sms, `Message type: ${kind}\nFacts (JSON): ${JSON.stringify(facts)}`, () => template);
-      } catch (e) {
-        this.line("RULE", `Could not write the SMS (${errorText(e)}); sending the fixed template.`);
-        return template;
-      }
-      const stray = strayNumbers(text, facts);
-      if (!stray.length) {
-        this.line("LLM", `Wrote SMS (${kind}); number guard passed.`);
-        return text;
-      }
-      this.line("RULE", `Number guard rejected the SMS: ${stray.join(", ")} not in the facts.`, text);
-    }
-    this.line("RULE", "Falling back to the fixed template.");
-    return template;
   }
 
   private async sendPatient(kind: PatientKind, asksReply: boolean) {
-    const { facts, template } = this.patientFacts(kind);
-    let text: string;
-    if (TEMPLATE_ONLY.includes(kind)) {
-      text = template;
-      this.line("RULE", `SMS (${kind}) carries her cost or delivery date → fixed template, no model.`);
-    } else {
-      text = await this.writeGuarded(kind, facts, template);
-    }
+    const text = this.patientText(kind);
     this.patient.sms.push({ at: stamp(this.now), kind, text });
     this.line("MOCK", `SMS to Eleanor (${kind}).`, text);
     this.world.textPatient(this.now, asksReply);

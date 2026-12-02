@@ -202,29 +202,11 @@ export function deliveryDateIsBacked(date: string | null, quote: string | null, 
 export const claimCodeMatches = (orderCode: string, claimCode: string | null) =>
   !!claimCode && orderCode.toUpperCase() === claimCode.toUpperCase();
 
-// ---------- patient cost ----------
-
-export function patientCost(share: number) {
-  return {
-    monthly_share_usd: share.toFixed(2),
-    note: "Medicare rents a standard wheelchair month to month; she pays 20% of each month's Medicare-approved amount, plus any part of her yearly Part B deductible she has not met yet. She has no supplemental plan to cover it.",
-  };
-}
-
-// ---------- outbound message guard ----------
+// ---------- numbers ----------
 
 /** All numbers in a text, normalized ("$56.80" -> 56.8, "Dec 3" -> 3). */
 export function numbersIn(text: string): number[] {
   return [...text.replace(/(\d),(\d{3})/g, "$1$2").matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
-}
-
-/**
- * Rejects a model-written patient message that contains any number not in the
- * facts it was given (amounts, dates, phone numbers). Returns the stray numbers.
- */
-export function strayNumbers(message: string, facts: unknown): number[] {
-  const allowed = new Set(numbersIn(JSON.stringify(facts)));
-  return [...new Set(numbersIn(message))].filter((n) => !allowed.has(n));
 }
 
 // ---------- patient replies ----------
