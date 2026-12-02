@@ -31,6 +31,14 @@ test("order validator: accepts a complete K0001 order, rejects K0003 and missing
   assert.match(R.validateOrder({ ...goodOrder, practitioner_npi: "158801234" }, expected)[0], /NPI/);
 });
 
+test("order signature: the model's 'signed' only counts if the document shows a signature", () => {
+  assert.equal(R.hasSignature("Signature: /s/ Sarah Chen, MD (electronically signed)"), true);
+  assert.equal(R.hasSignature("Signature: Sarah Chen, MD"), true);
+  assert.equal(R.hasSignature("Signature: ______________"), false);
+  assert.equal(R.hasSignature("Signature:\nDate:"), false);
+  assert.equal(R.hasSignature("Ordering practitioner: Sarah Chen, MD    NPI: 1588012345"), false);
+});
+
 test("evidence: a fact survives only if its quote is in the transcript and holds its number", () => {
   const t = "Rep: Yes, we're taking new Medicare patients.\nRep: We can deliver within 3 business days of getting a signed order.";
   assert.deepEqual(R.verifyFact({ value: "yes", evidence: "we're taking new Medicare patients" }, t).value, "yes");

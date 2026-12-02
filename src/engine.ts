@@ -15,6 +15,7 @@ import {
   afterUnclear,
   claimCodeMatches,
   deliveryDateIsBacked,
+  hasSignature,
   patientCost,
   qualify,
   quoteIsInText,
@@ -425,6 +426,7 @@ export class Engine {
     // Codes the claim depends on must literally appear in the document.
     if (doc.hcpcs_code && !text.toUpperCase().includes(doc.hcpcs_code.toUpperCase())) doc.hcpcs_code = null;
     if (doc.practitioner_npi && !text.includes(doc.practitioner_npi)) doc.practitioner_npi = null;
+    if (doc.signed === "yes" && !hasSignature(text)) doc.signed = "unknown";
     this.line("LLM", `Read order → ${doc.hcpcs_code ?? "?"} "${doc.item_description ?? "?"}", qty ${doc.quantity ?? "?"}, NPI ${doc.practitioner_npi ?? "?"}, signed: ${doc.signed}`);
 
     const problems = validateOrder(doc, { patient: CASE.patient.name, hcpcs: CASE.equipment.hcpcs });

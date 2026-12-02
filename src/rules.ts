@@ -162,6 +162,13 @@ export function validateOrder(o: OrderFacts, expected: { patient: string; hcpcs:
   return problems;
 }
 
+/**
+ * True if the document shows a practitioner signature: "/s/ Name", "electronically
+ * signed", or "Signature:" followed by a name. A blank "Signature: ____" is not one.
+ * The model's "signed: yes" only counts if this holds.
+ */
+export const hasSignature = (doc: string) => /\/s\/[ \t]*[a-z]|electronically signed|signature:[ \t]*[a-z]/i.test(doc);
+
 // ---------- delivery date ----------
 
 /**
