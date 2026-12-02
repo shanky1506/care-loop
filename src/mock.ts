@@ -75,45 +75,46 @@ export class MockWorld {
   // ---------------- suppliers ----------------
 
   async callSupplier(id: number, script: string[]): Promise<{ answered: false } | { answered: true; transcript: string; stub: SupplierFacts }> {
-    const t = this.s.suppliers[String(id)];
-    const n = (this.attempts.get(id) ?? 0) + 1;
-    this.attempts.set(id, n);
-    if (!t || t.pickup?.[n - 1] === false) return { answered: false };
+    const truth = this.s.suppliers[String(id)];
+    const attempt = (this.attempts.get(id) ?? 0) + 1;
+    this.attempts.set(id, attempt);
+    if (!truth || truth.pickup?.[attempt - 1] === false) return { answered: false };
 
     const name = SUPPLIERS[id - 1].name;
     const lines = [`Care Loop: ${script[0]}`, `Rep: ${name}, this is Dana.`];
-    const ev: Partial<Record<keyof SupplierFacts, string>> = {};
-    const say = (k: keyof SupplierFacts | null, q: string, a: string) => {
-      lines.push(`Care Loop: ${q}`, `Rep: ${a}`);
-      if (k) ev[k] = a;
+    const answers: Partial<Record<keyof SupplierFacts, string>> = {};
+    const say = (field: keyof SupplierFacts | null, question: string, answer: string) => {
+      lines.push(`Care Loop: ${question}`, `Rep: ${answer}`);
+      if (field) answers[field] = answer;
     };
-    const unk = { value: "unknown" as YesNo, evidence: null };
+    const unknown = { value: "unknown" as YesNo, evidence: null };
     const stub: SupplierFacts = {
-      taking_new_medicare_patients: unk,
-      k0001_in_stock: unk,
-      accepts_assignment: unk,
-      delivers_to_patient_area: unk,
+      taking_new_medicare_patients: unknown,
+      k0001_in_stock: unknown,
+      accepts_assignment: unknown,
+      delivers_to_patient_area: unknown,
       earliest_delivery_business_days: { value: null, evidence: null },
       monthly_approved_amount: { value: null, evidence: null },
       patient_monthly_share: { value: null, evidence: null },
     };
-    const yn = (k: keyof SupplierFacts, ok: boolean, q: string, yes: string, no: string) => {
-      say(k, q, ok ? yes : no);
-      (stub as Record<string, unknown>)[k] = { value: ok ? "yes" : "no", evidence: ev[k]! };
-      return ok;
+    const askYesNo = (field: keyof SupplierFacts, isYes: boolean, question: string, yes: string, no: string) => {
+      say(field, question, isYes ? yes : no);
+      (stub as Record<string, unknown>)[field] = { value: isYes ? "yes" : "no", evidence: answers[field]! };
+      return isYes;
     };
-    const go =
-      yn("taking_new_medicare_patients", t.newPatients ?? true, script[1], "Yes, we're taking new Medicare patients.", "Sorry, we're not taking any new Medicare patients right now.") &&
-      yn("k0001_in_stock", t.inStock ?? true, script[2], "Yes, we have standard K0001 chairs in stock.", "We're out of stock on the K0001 standard chairs, backordered for weeks.") &&
-      yn("accepts_assignment", t.assignment ?? true, script[3], "Yes, we accept Medicare assignment.", "No, we don't take assignment, she'd pay us up front.") &&
-      yn("delivers_to_patient_area", t.servesArea ?? true, script[4], "Yes, we deliver all over Chicago.", "No, we only deliver in the north suburbs, not into the city.");
-    if (go) {
-      const days = t.deliveryDays ?? 3;
-      const approved = t.approved ?? 28.4;
+    // The rep answers in order and the call ends at the first "no".
+    const canServe =
+      askYesNo("taking_new_medicare_patients", truth.newPatients ?? true, script[1], "Yes, we're taking new Medicare patients.", "Sorry, we're not taking any new Medicare patients right now.") &&
+      askYesNo("k0001_in_stock", truth.inStock ?? true, script[2], "Yes, we have standard K0001 chairs in stock.", "We're out of stock on the K0001 standard chairs, backordered for weeks.") &&
+      askYesNo("accepts_assignment", truth.assignment ?? true, script[3], "Yes, we accept Medicare assignment.", "No, we don't take assignment, she'd pay us up front.") &&
+      askYesNo("delivers_to_patient_area", truth.servesArea ?? true, script[4], "Yes, we deliver all over Chicago.", "No, we only deliver in the north suburbs, not into the city.");
+    if (canServe) {
+      const days = truth.deliveryDays ?? 3;
+      const approved = truth.approved ?? 28.4;
       const share = Math.round(approved * 20) / 100;
       say("earliest_delivery_business_days", script[5], `We can deliver within ${days} business days of getting a signed order.`);
       say(null, script[6], `The Medicare-approved rental is $${approved.toFixed(2)} a month, so her 20 percent is $${share.toFixed(2)} a month.`);
-      stub.earliest_delivery_business_days = { value: days, evidence: ev.earliest_delivery_business_days! };
+      stub.earliest_delivery_business_days = { value: days, evidence: answers.earliest_delivery_business_days! };
       const costLine = lines[lines.length - 1].slice(5);
       stub.monthly_approved_amount = { value: approved, evidence: costLine };
       stub.patient_monthly_share = { value: share, evidence: costLine };

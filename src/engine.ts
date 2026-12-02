@@ -8,7 +8,26 @@ import { START, nextOpen, addBusinessHours, addBusinessDays, addMinutes, stamp, 
 import { SUPPLIERS, CASE } from "./data.ts";
 import { extract, write } from "./llm.ts";
 import { MockWorld, type Scenario, type SchedulingStub } from "./mock.ts";
-import * as R from "./rules.ts";
+import {
+  POLICY,
+  REPLY_ACTION,
+  afterNoAnswer,
+  afterUnclear,
+  claimCodeMatches,
+  numbersIn,
+  patientCost,
+  qualify,
+  quoteIsInText,
+  rankSuppliers,
+  strayNumbers,
+  validateOrder,
+  verifyFact,
+  type Fact,
+  type OrderFacts,
+  type ReplyIntent,
+  type SupplierFacts,
+  type YesNo,
+} from "./rules.ts";
 
 export type Tag = "RULE" | "LLM" | "MOCK" | "HUMAN";
 export type LogLine = { at: Date; tag: Tag; text: string; detail?: string };
@@ -35,16 +54,16 @@ const ASK_OFFICE = `Hi, this is Care Loop following up on the written order requ
 
 // ---------------- extraction schemas + prompts ----------------
 
-const yn = z.object({ value: z.enum(["yes", "no", "unknown"]), evidence: z.string().nullable() });
-const num = z.object({ value: z.number().nullable(), evidence: z.string().nullable() });
+const yesNoField = z.object({ value: z.enum(["yes", "no", "unknown"]), evidence: z.string().nullable() });
+const numberField = z.object({ value: z.number().nullable(), evidence: z.string().nullable() });
 const SupplierSchema = z.object({
-  taking_new_medicare_patients: yn,
-  k0001_in_stock: yn,
-  accepts_assignment: yn,
-  delivers_to_patient_area: yn,
-  earliest_delivery_business_days: num,
-  monthly_approved_amount: num,
-  patient_monthly_share: num,
+  taking_new_medicare_patients: yesNoField,
+  k0001_in_stock: yesNoField,
+  accepts_assignment: yesNoField,
+  delivers_to_patient_area: yesNoField,
+  earliest_delivery_business_days: numberField,
+  monthly_approved_amount: numberField,
+  patient_monthly_share: numberField,
 });
 const OfficeSchema = z.object({
   order_request_received: z.enum(["yes", "no", "unknown"]),
@@ -68,25 +87,36 @@ const SchedSchema = z.object({
 });
 const ReplySchema = z.object({ intent: z.enum(["confirm", "cost_confused", "reschedule", "medical_or_distress", "other"]) });
 
-const NO_QUOTES = "Do not infer or guess. If the text does not clearly say it, use \"unknown\" (or null) and evidence null.";
-const P = {
+/** What a supplier call reads as when the model fails: nothing known, so the rules call back. */
+const UNKNOWN_SUPPLIER_FACTS: SupplierFacts = {
+  taking_new_medicare_patients: { value: "unknown", evidence: null },
+  k0001_in_stock: { value: "unknown", evidence: null },
+  accepts_assignment: { value: "unknown", evidence: null },
+  delivers_to_patient_area: { value: "unknown", evidence: null },
+  earliest_delivery_business_days: { value: null, evidence: null },
+  monthly_approved_amount: { value: null, evidence: null },
+  patient_monthly_share: { value: null, evidence: null },
+};
+
+const DONT_GUESS = "Do not infer or guess. If the text does not clearly say it, use \"unknown\" (or null) and evidence null.";
+const PROMPTS = {
   supplier:
     "You read a phone call between Care Loop and a DME supplier about a Medicare patient who needs a standard manual wheelchair (K0001). " +
     "For each field give value and evidence. evidence must be a short verbatim quote of the supplier rep's own words that supports the value. " +
     "earliest_delivery_business_days is a number of business days. monthly_approved_amount and patient_monthly_share are dollars per month as the rep stated them. " +
-    NO_QUOTES,
+    DONT_GUESS,
   office:
     "You read a phone call with a doctor's office front desk about a faxed written-order request. order_request_received: did the office say they have the request? " +
     "order_signed: did they say the doctor has signed it? evidence: a short verbatim quote of the front desk's words. " +
-    NO_QUOTES,
+    DONT_GUESS,
   order:
     "Extract fields from this faxed DME order exactly as written. order_date as YYYY-MM-DD. hcpcs_code exactly as written. " +
     "signed is yes only if there is a practitioner signature. Do not correct anything. " +
-    NO_QUOTES,
+    DONT_GUESS,
   sched: (today: string) =>
     `Today is ${today} (year 2026). Read this call from a DME supplier. delivery_date: the delivery date they gave, as YYYY-MM-DD. ` +
     "billing_code: the HCPCS code they said they will bill. evidence: the verbatim sentence that states the date. " +
-    NO_QUOTES,
+    DONT_GUESS,
   reply:
     "Classify a text from a 72-year-old patient about her wheelchair delivery. confirm: agrees / will be home. cost_confused: confused or worried about paying. " +
     "reschedule: wants another day. medical_or_distress: injury, pain, emergency, or distress (choose this if it appears at all). other: anything else.",
@@ -108,10 +138,10 @@ type SupplierState = {
   unclear: number;
   nextDue: Date;
   reason?: string;
-  facts?: R.SupplierFacts;
+  facts?: SupplierFacts;
 };
 type PatientKind = "intro" | "delivery_booked" | "follow_up" | "explain_cost" | "delivered";
-type Ev = { at: Date; seq: number; fn: () => unknown };
+type TimedEvent = { at: Date; seq: number; fn: () => unknown };
 
 export class Engine {
   now = START;
@@ -132,7 +162,7 @@ export class Engine {
   private supplierLoop: "running" | "done" = "running";
   private waitingFor: number | null = null;
   private askSeq = 0;
-  private q: Ev[] = [];
+  private queue: TimedEvent[] = [];
   private seq = 0;
   private world: MockWorld;
 
@@ -149,7 +179,7 @@ export class Engine {
   }
 
   private at(when: Date, fn: () => unknown) {
-    this.q.push({ at: when, seq: this.seq++, fn });
+    this.queue.push({ at: when, seq: this.seq++, fn });
   }
   private line(tag: Tag, text: string, detail?: string) {
     const l = { at: this.now, tag, text, detail };
@@ -158,22 +188,26 @@ export class Engine {
   }
 
   async run() {
-    const t0 = nextOpen(START);
-    this.now = t0;
+    const opening = nextOpen(START);
+    this.now = opening;
     this.line("RULE", `Case opened: ${CASE.patient.name}, ${CASE.patient.age}, ${CASE.coverage}. Needs ${CASE.equipment.description} (${CASE.equipment.hcpcs}). ${CASE.status}.`);
-    this.at(t0, () => {
+
+    // Start the three loops at opening time.
+    this.at(opening, () => {
       this.requestOrder();
-      this.at(addBusinessDays(this.now, R.POLICY.orderNudgeScheduleBusinessDays[0]), () => this.orderCheck());
+      this.at(addBusinessDays(this.now, POLICY.orderNudgeScheduleBusinessDays[0]), () => this.orderCheck());
     });
-    this.at(t0, () => this.sendPatient("intro", false));
-    this.at(t0, () => this.supplierTick());
-    const limit = addBusinessDays(t0, 20);
-    while (this.q.length && this.outcome === "open") {
-      this.q.sort((a, b) => a.at.getTime() - b.at.getTime() || a.seq - b.seq);
-      const e = this.q.shift()!;
-      if (e.at > limit) break;
-      this.now = e.at;
-      await e.fn();
+    this.at(opening, () => this.sendPatient("intro", false));
+    this.at(opening, () => this.supplierTick());
+
+    // Run events in time order (ties: first queued, first run), one at a time.
+    const giveUpAt = addBusinessDays(opening, 20);
+    while (this.queue.length && this.outcome === "open") {
+      this.queue.sort((a, b) => a.at.getTime() - b.at.getTime() || a.seq - b.seq);
+      const event = this.queue.shift()!;
+      if (event.at > giveUpAt) break;
+      this.now = event.at;
+      await event.fn();
     }
     if (this.outcome === "open")
       this.line("RULE", `No automatic work left. Case waits on a person (${this.escalations.length} item(s) in the care-advocate inbox).`);
@@ -192,7 +226,7 @@ export class Engine {
   // ================= supplier loop =================
 
   private candidates() {
-    return R.rankSuppliers(
+    return rankSuppliers(
       this.suppliers
         .filter((s) => s.status === "qualified" && !this.match.tried.includes(s.id))
         .map((s) => ({ ...s, days: s.facts!.earliest_delivery_business_days.value! })),
@@ -209,24 +243,24 @@ export class Engine {
 
     await this.callSupplier(next);
 
-    const wanted = this.match.tried.length ? 1 : R.POLICY.qualifiedSuppliersWanted;
-    const c = this.candidates();
-    if (c.length >= wanted) {
+    const wanted = this.match.tried.length ? 1 : POLICY.qualifiedSuppliersWanted;
+    const ready = this.candidates();
+    if (ready.length >= wanted) {
       this.supplierLoop = "done";
-      this.line("RULE", `Supplier loop done: ${c.map((s) => s.name).join(" + ")} qualified${wanted > 1 ? " (primary + live backup)" : ""}. Stop calling.`);
+      this.line("RULE", `Supplier loop done: ${ready.map((s) => s.name).join(" + ")} qualified${wanted > 1 ? " (primary + live backup)" : ""}. Stop calling.`);
       return;
     }
-    this.at(nextOpen(addMinutes(this.now, R.POLICY.supplierCallMinutes)), () => this.supplierTick());
+    this.at(nextOpen(addMinutes(this.now, POLICY.supplierCallMinutes)), () => this.supplierTick());
   }
 
   private async callSupplier(s: SupplierState) {
     s.attempts++;
-    const r = await this.world.callSupplier(s.id, SUPPLIER_SCRIPT);
-    if (!r.answered) {
+    const call = await this.world.callSupplier(s.id, SUPPLIER_SCRIPT);
+    if (!call.answered) {
       this.line("MOCK", `Called ${s.name} ${SUPPLIERS[s.id - 1].phone}: no answer (attempt ${s.attempts}).`);
-      if (R.afterNoAnswer(s.attempts) === "retry") {
+      if (afterNoAnswer(s.attempts) === "retry") {
         s.status = "retry";
-        s.nextDue = addBusinessHours(this.now, R.POLICY.supplierRetryBusinessHours);
+        s.nextDue = addBusinessHours(this.now, POLICY.supplierRetryBusinessHours);
         this.line("RULE", `Retry ${s.name} at ${stamp(s.nextDue)}.`);
       } else {
         s.status = "dropped";
@@ -235,22 +269,15 @@ export class Engine {
       }
       return;
     }
-    this.line("MOCK", `Called ${s.name}: answered.`, r.transcript);
+    this.line("MOCK", `Called ${s.name}: answered.`, call.transcript);
 
-    const unk = { value: "unknown" as const, evidence: null };
-    const none = { value: null, evidence: null };
-    const raw = await this.read("supplier call", SupplierSchema, P.supplier, r.transcript, r.stub, {
-      taking_new_medicare_patients: unk,
-      k0001_in_stock: unk,
-      accepts_assignment: unk,
-      delivers_to_patient_area: unk,
-      earliest_delivery_business_days: none,
-      monthly_approved_amount: none,
-      patient_monthly_share: none,
-    });
-    const keys = Object.keys(raw) as (keyof R.SupplierFacts)[];
-    const facts = Object.fromEntries(keys.map((k) => [k, R.verifyFact(raw[k] as R.Fact<R.YesNo | number | null>, r.transcript)])) as R.SupplierFacts;
-    const show = (k: keyof R.SupplierFacts) => String(facts[k].value);
+    // The model reads the call; then every fact must prove itself against the transcript.
+    const raw = await this.read("supplier call", SupplierSchema, PROMPTS.supplier, call.transcript, call.stub, UNKNOWN_SUPPLIER_FACTS);
+    const keys = Object.keys(raw) as (keyof SupplierFacts)[];
+    const facts = Object.fromEntries(
+      keys.map((k) => [k, verifyFact(raw[k] as Fact<YesNo | number | null>, call.transcript)]),
+    ) as SupplierFacts;
+    const show = (k: keyof SupplierFacts) => String(facts[k].value);
     this.line(
       "LLM",
       `Read call → new Medicare pts: ${show("taking_new_medicare_patients")}, K0001: ${show("k0001_in_stock")}, assignment: ${show("accepts_assignment")}, ` +
@@ -261,24 +288,24 @@ export class Engine {
     if (rejected.length) this.line("RULE", `Evidence check: quote not found in transcript for ${rejected.join(", ")} → treated as unknown.`);
 
     s.facts = facts;
-    const v = R.qualify(facts);
-    if (v.verdict === "qualified") {
+    const result = qualify(facts);
+    if (result.verdict === "qualified") {
       s.status = "qualified";
       this.line("RULE", `${s.name} QUALIFIED: delivers ${show("earliest_delivery_business_days")} business days after a signed order; her share $${facts.patient_monthly_share.value!.toFixed(2)}/month as quoted.`);
       await this.tryMatch();
-    } else if (v.verdict === "disqualified") {
+    } else if (result.verdict === "disqualified") {
       s.status = "disqualified";
-      s.reason = v.reason;
-      this.line("RULE", `${s.name} can't serve her: ${v.reason}. Next on the list.`);
+      s.reason = result.reason;
+      this.line("RULE", `${s.name} can't serve her: ${result.reason}. Next on the list.`);
     } else {
       s.unclear++;
-      if (R.afterUnclear(s.unclear) === "recall") {
+      if (afterUnclear(s.unclear) === "recall") {
         s.status = "retry";
-        s.nextDue = addBusinessHours(this.now, R.POLICY.supplierRetryBusinessHours);
-        this.line("RULE", `${s.name}: unclear on ${v.missing.join(", ")} → call back at ${stamp(s.nextDue)}.`);
+        s.nextDue = addBusinessHours(this.now, POLICY.supplierRetryBusinessHours);
+        this.line("RULE", `${s.name}: unclear on ${result.missing.join(", ")} → call back at ${stamp(s.nextDue)}.`);
       } else {
         s.status = "dropped";
-        s.reason = `still unclear after 2 calls (${v.missing.join(", ")})`;
+        s.reason = `still unclear after 2 calls (${result.missing.join(", ")})`;
         this.line("RULE", `Drop ${s.name}: ${s.reason}.`);
       }
     }
@@ -301,26 +328,26 @@ export class Engine {
   // ================= written-order loop =================
 
   private requestOrder() {
-    const r = this.world.sendOrderRequest();
+    const fax = this.world.sendOrderRequest();
     this.order.requestsSent++;
     this.line(
       "MOCK",
       `Faxed written-order request #${this.order.requestsSent} to ${PCP}: K0001 standard manual wheelchair, SWO fields pre-filled for Dr. Chen to sign.` +
-        (r.lost ? " (hidden fact, unseen by the system: the office never receives it)" : ""),
+        (fax.lost ? " (hidden fact, unseen by the system: the office never receives it)" : ""),
     );
   }
 
   private async orderCheck() {
     if (this.order.status !== "requested" || this.order.docsReceived > 0) return;
-    const sched = R.POLICY.orderNudgeScheduleBusinessDays;
+    const sched = POLICY.orderNudgeScheduleBusinessDays;
     this.order.checks++;
     const { transcript, stub } = await this.world.callOffice(this.now, ASK_OFFICE);
     this.line("MOCK", `Called ${PCP} (follow-up ${this.order.checks} of ${sched.length}).`, transcript);
-    const f = await this.read("office call", OfficeSchema, P.office, transcript, stub, { order_request_received: "unknown", order_signed: "unknown", evidence: null });
-    const ok = R.quoteIsInText(f.evidence, transcript);
-    const received = ok ? f.order_request_received : "unknown";
-    const signed = ok ? f.order_signed : "unknown";
-    this.line("LLM", `Read call → request received: ${received}, signed: ${signed}`, ok ? `evidence: "${f.evidence}"` : "evidence not found in transcript → unknown");
+    const reply = await this.read("office call", OfficeSchema, PROMPTS.office, transcript, stub, { order_request_received: "unknown", order_signed: "unknown", evidence: null });
+    const quoteFound = quoteIsInText(reply.evidence, transcript);
+    const received = quoteFound ? reply.order_request_received : "unknown";
+    const signed = quoteFound ? reply.order_signed : "unknown";
+    this.line("LLM", `Read call → request received: ${received}, signed: ${signed}`, quoteFound ? `evidence: "${reply.evidence}"` : "evidence not found in transcript → unknown");
 
     if (signed === "yes") {
       this.line("RULE", "Office says it's signed and faxing it back. Wait up to 4 business hours for the fax.");
@@ -342,7 +369,7 @@ export class Engine {
   private async orderFaxDeadline() {
     if (this.order.docsReceived > 0) return;
     this.line("RULE", "Promised fax never arrived.");
-    if (this.order.checks >= R.POLICY.orderNudgeScheduleBusinessDays.length) return this.escalateOrder();
+    if (this.order.checks >= POLICY.orderNudgeScheduleBusinessDays.length) return this.escalateOrder();
     await this.orderCheck();
   }
 
@@ -354,10 +381,10 @@ export class Engine {
     );
   }
 
-  private async onOrderDocument(text: string, stub: R.OrderFacts) {
+  private async onOrderDocument(text: string, stub: OrderFacts) {
     this.order.docsReceived++;
     this.line("MOCK", `Fax received from ${CASE.pcp.practice}: signed order (version ${this.order.docsReceived}).`, text);
-    const f = await this.read("order document", OrderSchema, P.order, text, stub, {
+    const doc = await this.read("order document", OrderSchema, PROMPTS.order, text, stub, {
       patient_name: null,
       order_date: null,
       item_description: null,
@@ -368,25 +395,25 @@ export class Engine {
       signed: "unknown",
     });
     // Codes the claim depends on must literally appear in the document.
-    if (f.hcpcs_code && !text.toUpperCase().includes(f.hcpcs_code.toUpperCase())) f.hcpcs_code = null;
-    if (f.practitioner_npi && !text.includes(f.practitioner_npi)) f.practitioner_npi = null;
-    this.line("LLM", `Read order → ${f.hcpcs_code ?? "?"} "${f.item_description ?? "?"}", qty ${f.quantity ?? "?"}, NPI ${f.practitioner_npi ?? "?"}, signed: ${f.signed}`);
+    if (doc.hcpcs_code && !text.toUpperCase().includes(doc.hcpcs_code.toUpperCase())) doc.hcpcs_code = null;
+    if (doc.practitioner_npi && !text.includes(doc.practitioner_npi)) doc.practitioner_npi = null;
+    this.line("LLM", `Read order → ${doc.hcpcs_code ?? "?"} "${doc.item_description ?? "?"}", qty ${doc.quantity ?? "?"}, NPI ${doc.practitioner_npi ?? "?"}, signed: ${doc.signed}`);
 
-    const problems = R.validateOrder(f, { patient: CASE.patient.name, hcpcs: CASE.equipment.hcpcs });
+    const problems = validateOrder(doc, { patient: CASE.patient.name, hcpcs: CASE.equipment.hcpcs });
     if (!problems.length) {
       this.order.status = "valid";
-      this.order.code = f.hcpcs_code!.toUpperCase();
+      this.order.code = doc.hcpcs_code!.toUpperCase();
       this.line("RULE", "Order valid: every standard-written-order element present and the item is K0001.");
       return this.tryMatch();
     }
     this.order.wrongVersions++;
     this.line("RULE", `Order rejected before it reaches a claim: ${problems.join("; ")}.`);
-    if (this.order.wrongVersions >= R.POLICY.orderMaxWrongVersions) {
+    if (this.order.wrongVersions >= POLICY.orderMaxWrongVersions) {
       this.order.status = "escalated";
       return this.escalate(`Order came back wrong ${this.order.wrongVersions} times (${problems.join("; ")})`, "Talk to Dr. Chen's office directly about the correct item and code.");
     }
-    const t = await this.world.requestCorrection(this.now, problems.join("; "));
-    this.line("MOCK", `Faxed a correction request to ${PCP} and called to flag it.`, t);
+    const transcript = await this.world.requestCorrection(this.now, problems.join("; "));
+    this.line("MOCK", `Faxed a correction request to ${PCP} and called to flag it.`, transcript);
     const seen = this.order.docsReceived;
     this.at(addBusinessDays(this.now, 1), async () => {
       if (this.order.status !== "requested" || this.order.docsReceived > seen) return;
@@ -405,21 +432,21 @@ export class Engine {
     this.match.supplier = pick.id;
     this.match.tried.push(pick.id);
     this.line("RULE", `Match: valid ${this.order.code} order + ${pick.name} (soonest delivery, ${pick.days} business days). Backup: ${rest[0]?.name ?? "none"}.`);
-    const t = await this.world.handOff(pick.id, this.now, this.order.code!);
-    this.line("MOCK", `Faxed the signed order to ${pick.name} and called to schedule.`, t);
+    const transcript = await this.world.handOff(pick.id, this.now, this.order.code!);
+    this.line("MOCK", `Faxed the signed order to ${pick.name} and called to schedule.`, transcript);
     const id = pick.id;
-    this.at(addBusinessHours(this.now, R.POLICY.supplierConfirmWithinBusinessHours), () => this.supplierDeadline(id));
+    this.at(addBusinessHours(this.now, POLICY.supplierConfirmWithinBusinessHours), () => this.supplierDeadline(id));
   }
 
   private async supplierDeadline(id: number): Promise<void> {
     if (this.match.supplier !== id || this.match.status !== "handed_off") return;
     const s = this.suppliers[id - 1];
     this.line("RULE", `${s.name} said yes but gave no delivery date within 1 business day → call them.`);
-    const r = await this.world.checkOnSupplier(id);
-    if (r.answered && !this.match.checked.includes(id)) {
+    const check = await this.world.checkOnSupplier(id);
+    if (check.answered && !this.match.checked.includes(id)) {
       this.match.checked.push(id);
       this.line("MOCK", `${s.name} answered: still scheduling.`);
-      this.at(addBusinessHours(this.now, R.POLICY.supplierConfirmWithinBusinessHours), () => this.supplierDeadline(id));
+      this.at(addBusinessHours(this.now, POLICY.supplierConfirmWithinBusinessHours), () => this.supplierDeadline(id));
       return;
     }
     this.line("MOCK", `Called ${s.name}: no answer.`);
@@ -442,15 +469,19 @@ export class Engine {
     const s = this.suppliers[id - 1];
     this.line("MOCK", `Inbound call from ${s.name}.`, transcript);
     if (this.match.supplier !== id || this.match.status !== "handed_off") return this.line("RULE", `Ignore: ${s.name} is no longer the active supplier.`);
-    const f = await this.read("supplier callback", SchedSchema, P.sched(longDate(this.now)), transcript, stub, { delivery_date: null, billing_code: null, evidence: null });
-    const date =
-      f.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(f.delivery_date) && R.quoteIsInText(f.evidence, transcript) && R.numbersIn(f.evidence!).includes(Number(f.delivery_date.slice(8)))
-        ? f.delivery_date
-        : null;
-    const code = f.billing_code && transcript.toUpperCase().includes(f.billing_code.toUpperCase()) ? f.billing_code : null;
-    this.line("LLM", `Read call → delivery date: ${date ?? "unclear"}, billing code: ${code ?? "unclear"}`, f.evidence ? `evidence: "${f.evidence}"` : undefined);
+    const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(longDate(this.now)), transcript, stub, { delivery_date: null, billing_code: null, evidence: null });
 
-    if (!R.claimCodeMatches(this.order.code!, code)) {
+    // Accept the date only if it is YYYY-MM-DD, its quote is in the call, and the quote holds its day of the month.
+    const isIsoDate = !!call.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(call.delivery_date);
+    const dateIsBacked =
+      isIsoDate && quoteIsInText(call.evidence, transcript) && numbersIn(call.evidence!).includes(Number(call.delivery_date!.slice(8)));
+    const date = dateIsBacked ? call.delivery_date : null;
+    // Accept the billing code only if it was actually said on the call.
+    const codeWasSaid = !!call.billing_code && transcript.toUpperCase().includes(call.billing_code.toUpperCase());
+    const code = codeWasSaid ? call.billing_code : null;
+    this.line("LLM", `Read call → delivery date: ${date ?? "unclear"}, billing code: ${code ?? "unclear"}`, call.evidence ? `evidence: "${call.evidence}"` : undefined);
+
+    if (!claimCodeMatches(this.order.code!, code)) {
       this.match.status = "escalated";
       return this.escalate(`Supplier's billing code (${code ?? "unclear"}) does not match the signed order (${this.order.code})`, "Confirm the code with the supplier before delivery; a mismatch gets the claim denied.");
     }
@@ -485,7 +516,7 @@ export class Engine {
     const share = s?.facts?.patient_monthly_share.value ?? null;
     const date = this.match.deliveryDate ? longDate(new Date(`${this.match.deliveryDate}T12:00:00Z`)) : null;
     const base = { patient_first_name: "Eleanor", from: "Care Loop" };
-    const booked = { ...base, supplier: s?.name, delivery_date: date, ...(share !== null ? R.patientCost(share) : {}) };
+    const booked = { ...base, supplier: s?.name, delivery_date: date, ...(share !== null ? patientCost(share) : {}) };
     const reply = "Reply YES if you will be home that day.";
     switch (kind) {
       case "intro":
@@ -518,8 +549,8 @@ export class Engine {
 
   private async writeGuarded(kind: PatientKind, facts: Record<string, unknown>, template: string) {
     for (let i = 0; i < 2; i++) {
-      const text = await write(P.sms, `Message type: ${kind}\nFacts (JSON): ${JSON.stringify(facts)}`, () => template);
-      const stray = R.strayNumbers(text, facts);
+      const text = await write(PROMPTS.sms, `Message type: ${kind}\nFacts (JSON): ${JSON.stringify(facts)}`, () => template);
+      const stray = strayNumbers(text, facts);
       if (!stray.length) {
         this.line("LLM", `Wrote SMS (${kind}); number guard passed.`);
         return text;
@@ -539,29 +570,29 @@ export class Engine {
     if (!asksReply) return;
     const id = ++this.askSeq;
     this.waitingFor = id;
-    this.at(addBusinessHours(this.now, R.POLICY.patientRetryBusinessHours), () => this.patientNoReply(id));
+    this.at(addBusinessHours(this.now, POLICY.patientRetryBusinessHours), () => this.patientNoReply(id));
   }
 
   private async patientNoReply(id: number) {
     if (this.waitingFor !== id) return;
     this.patient.unanswered++;
-    if (this.patient.unanswered >= R.POLICY.patientMaxUnanswered) {
+    if (this.patient.unanswered >= POLICY.patientMaxUnanswered) {
       this.waitingFor = null;
       return this.escalate(
         `Eleanor has not replied to ${this.patient.unanswered} texts since delivery was booked`,
         "Call Eleanor. She may be confused about cost or unreachable by text; confirm she'll be home for delivery.",
       );
     }
-    this.line("RULE", `No reply from Eleanor in ${R.POLICY.patientRetryBusinessHours} business hours (${this.patient.unanswered}/${R.POLICY.patientMaxUnanswered}) → follow up.`);
+    this.line("RULE", `No reply from Eleanor in ${POLICY.patientRetryBusinessHours} business hours (${this.patient.unanswered}/${POLICY.patientMaxUnanswered}) → follow up.`);
     await this.sendPatient("follow_up", true);
   }
 
-  private async onPatientReply(text: string, stub: R.ReplyIntent) {
+  private async onPatientReply(text: string, stub: ReplyIntent) {
     this.waitingFor = null;
     this.patient.unanswered = 0;
     this.line("MOCK", "SMS from Eleanor.", text);
-    const { intent } = await this.read("patient reply", ReplySchema, P.reply, text, { intent: stub }, { intent: "other" });
-    const action = R.REPLY_ACTION[intent];
+    const { intent } = await this.read("patient reply", ReplySchema, PROMPTS.reply, text, { intent: stub }, { intent: "other" });
+    const action = REPLY_ACTION[intent];
     this.line("LLM", `Classified reply → ${intent}`);
     this.line("RULE", `${intent} → ${action}`);
     if (action === "mark_confirmed") {
@@ -592,7 +623,7 @@ export class Engine {
     const recent = this.log.slice(-25).map((l) => fmtLine(l, false)).join("\n");
     const stub = `What happened: ${reason}.\nWhat we need from you: ${needed}\nCase state: ${JSON.stringify(this.stateSummary())}\nRecent log:\n${recent}`;
     const brief = await write(
-      P.brief,
+      PROMPTS.brief,
       `Patient: ${CASE.patient.name}, ${CASE.patient.age}, ${CASE.coverage}, needs ${CASE.equipment.description} (${CASE.equipment.hcpcs}). PCP: ${CASE.pcp.name}, ${PCP}.\n` +
         `Reason for escalation: ${reason}\nNeeded from a person: ${needed}\nCase state: ${JSON.stringify(this.stateSummary())}\nEvent log (oldest first):\n${recent}`,
       () => stub,
