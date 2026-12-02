@@ -107,8 +107,8 @@ const PROMPTS = {
     "Extract fields from this faxed DME order exactly as written. order_date as YYYY-MM-DD. hcpcs_code exactly as written. " +
     "signed is yes only if there is a practitioner signature. Do not correct anything. " +
     DONT_GUESS,
-  sched: (today: string) =>
-    `Today is ${today} (year 2026). Read this call from a DME supplier. delivery_date: the delivery date they gave, as YYYY-MM-DD. ` +
+  sched: (now: Date) =>
+    `Today is ${longDate(now)} (${now.toISOString().slice(0, 10)}). Read this call from a DME supplier. delivery_date: the delivery date they gave, as YYYY-MM-DD. ` +
     "billing_code: the HCPCS code they said they will bill. evidence: the verbatim sentence that states the date. " +
     DONT_GUESS,
   reply:
@@ -494,7 +494,7 @@ export class Engine {
     const s = this.suppliers[id - 1];
     this.line("MOCK", `Inbound call from ${s.name}.`, transcript);
     if (this.match.supplier !== id || this.match.status !== "handed_off") return this.line("RULE", `Ignore: ${s.name} is no longer the active supplier.`);
-    const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(longDate(this.now)), transcript, stub);
+    const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(this.now), transcript, stub);
     if (!call) {
       this.match.status = "escalated";
       return this.escalate(`Could not read ${s.name}'s scheduling call`, `Read the call in the log, or call ${s.name} and confirm the date and billing code.`);

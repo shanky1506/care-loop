@@ -171,22 +171,31 @@ export const hasSignature = (doc: string) => /\/s\/[ \t]*[a-z]|electronically si
 
 // ---------- delivery date ----------
 
+const WEEKDAY_ABBR = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const WEEKDAY = /\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tues?|wed|thur?s?|fri|sat)\b/g;
+
 /**
- * A delivery date read from a supplier's call counts only if its quote names the
- * month and the day, and the date is a weekday within POLICY.deliveryMaxDaysOut.
- * Checking just the day let "December 8" back a misread 2027-01-08.
+ * A delivery date read from a supplier's call counts only if its quote states that
+ * date: the day next to its month ("December 8", "Dec. 8th", "8th of December") or
+ * as "12/8". Any weekday the quote names must be that date's weekday, and the date
+ * must be a weekday within POLICY.deliveryMaxDaysOut. Finding the month and the day
+ * anywhere in the quote let "Tuesday, December 8, between 12 and 4" back 12-04.
  */
 export function deliveryDateIsBacked(date: string | null, quote: string | null, today: Date): boolean {
   if (!date || !quote || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const d = new Date(`${date}T12:00:00Z`);
   if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== date) return false; // e.g. 2026-02-31
-  const month = MONTHS[d.getUTCMonth()].toLowerCase();
   const q = quote.toLowerCase();
-  const namesMonth = q.includes(month) || new RegExp(`\\b${month.slice(0, 3)}\\b`).test(q);
-  const namesDay = numbersIn(quote).includes(d.getUTCDate());
-  const weekday = d.getUTCDay() >= 1 && d.getUTCDay() <= 5;
+  const m = d.getUTCMonth();
+  const month = MONTHS[m].toLowerCase();
+  const mon = `(?:${month}|${month.slice(0, 3)}${m === 8 ? "|sept" : ""})\\b\\.?`;
+  const day = `0?${d.getUTCDate()}(?:st|nd|rd|th)?\\b`;
+  const statesDate = new RegExp(`\\b${mon}\\s+${day}|\\b${day}\\s+(?:of\\s+)?${mon}|\\b0?${m + 1}/${day}`).test(q);
+  const weekdaysNamed = [...q.matchAll(WEEKDAY)].map((w) => WEEKDAY_ABBR.indexOf(w[1].slice(0, 3)));
+  const weekdayMatches = weekdaysNamed.every((w) => w === d.getUTCDay());
+  const isWeekday = d.getUTCDay() >= 1 && d.getUTCDay() <= 5;
   const daysOut = (d.getTime() - today.getTime()) / 86_400_000;
-  return namesMonth && namesDay && weekday && daysOut > 0 && daysOut <= POLICY.deliveryMaxDaysOut;
+  return statesDate && weekdayMatches && isWeekday && daysOut > 0 && daysOut <= POLICY.deliveryMaxDaysOut;
 }
 
 /** The claim must carry the same code as the signed order. */

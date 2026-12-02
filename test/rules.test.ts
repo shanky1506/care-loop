@@ -124,6 +124,12 @@ test("delivery date: the quote must name the month and day of a near-future week
   assert.equal(R.deliveryDateIsBacked("2026-12-12", "Saturday, December 12 works.", today), false); // weekend
   assert.equal(R.deliveryDateIsBacked("2026-12-01", "It went out Tuesday, December 1.", today), false); // past
   assert.equal(R.deliveryDateIsBacked("2026-12-08", "We'll come Tuesday the 8th.", today), false); // no month: unclear
+  // The day must be the one next to the month, and a named weekday must match.
+  assert.equal(R.deliveryDateIsBacked("2026-12-04", quote, today), false); // "12 and 4" is a time window
+  assert.equal(R.deliveryDateIsBacked("2026-12-08", "Wednesday, December 8 works.", today), false);
+  assert.equal(R.deliveryDateIsBacked("2026-12-08", "We'll be there Tuesday 12/8.", today), true);
+  assert.equal(R.deliveryDateIsBacked("2026-12-08", "Tues the 8th of December.", today), true);
+  assert.equal(R.deliveryDateIsBacked("2026-09-08", "Tue Sept. 8th, morning.", new Date("2026-09-01T12:00:00Z")), true);
 });
 
 test("number guard: flags invented amounts and dates, allows the ones in the facts", () => {
