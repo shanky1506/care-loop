@@ -60,11 +60,19 @@ export async function extract<S extends z.ZodType>(
   throw lastErr;
 }
 
-/** Plain text writing. `stub` is used only in --offline mode. */
+/** Plain text writing, retried once like `extract`. `stub` is used only in --offline mode. */
 export async function write(system: string, prompt: string, stub: () => string): Promise<string> {
   calls++;
   if (offline) return stub();
-  const { text, usage } = await generateText({ model: model(), system, prompt, temperature: 0.4 });
-  count(usage);
-  return text.trim();
+  let lastErr: unknown;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const { text, usage } = await generateText({ model: model(), system, prompt, temperature: 0.4 });
+      count(usage);
+      return text.trim();
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
 }

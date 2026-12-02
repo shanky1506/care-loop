@@ -48,14 +48,17 @@ const ITEMS: Record<string, string> = {
 };
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
+/** The model's rewrite of `plain`, or `plain` itself if the model is down (the mock is only a test harness). */
+const writeOrPlain = (system: string, prompt: string, plain: string) => write(system, prompt, () => plain).catch(() => plain);
+
 /** Ask the model to dress up a fixed script as a realistic call, keeping every fact. */
 async function dressUp(kind: string, lines: string[]): Promise<string> {
-  return write(
+  return writeOrPlain(
     "You write realistic, short transcripts of phone calls and texts for a test harness. Keep every fact, number, " +
       "date and code exactly as given; do not add facts. Write every number as digits, exactly as in the script. Light small talk and natural phrasing are fine. " +
       "Label speakers exactly as in the script. Output only the transcript.",
     `${kind}. Script:\n${lines.join("\n")}`,
-    () => lines.join("\n"),
+    lines.join("\n"),
   );
 }
 
@@ -250,10 +253,10 @@ export class MockWorld {
     };
     this.inbound.at(addMinutes(now, 60), "[MOCK] Eleanor texts back", async () =>
       this.inbound.patientReply(
-        await write(
+        await writeOrPlain(
           "You are a 72-year-old woman replying to a text. Rewrite the reply in your own words, same meaning, one or two short sentences. Output only the text.",
           canned[intent],
-          () => canned[intent],
+          canned[intent],
         ),
         intent,
       ),

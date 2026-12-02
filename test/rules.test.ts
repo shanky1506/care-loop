@@ -166,6 +166,24 @@ test("running out of time with steps still scheduled escalates instead of ending
   assert.match(e.escalations[0].reason, /still open after 20 business days/);
 });
 
+test("a model outage doesn't crash the case: texts and briefs fall back, reads become unknown", async () => {
+  // Online mode with no key: every model call fails before reaching the network.
+  const key = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  setOffline(false);
+  try {
+    const e = await run("realistic");
+    assert.equal(e.outcome, "open");
+    assert.match(e.patient.sms[0].text, /^Hi Eleanor, this is Care Loop/); // intro: fixed template
+    assert.ok(e.escalations.length >= 1);
+    for (const x of e.escalations) assert.match(x.brief, /^What happened:/); // plain brief
+    assert.equal(e.suppliers.filter((s) => s.status === "qualified").length, 0); // nothing unread counts as a yes
+  } finally {
+    setOffline(true);
+    if (key !== undefined) process.env.OPENROUTER_API_KEY = key;
+  }
+});
+
 test("scenario patient-quiet: cost explained with the quoted number, then escalated", async () => {
   const e = await run("patient-quiet");
   assert.equal(e.escalations.length, 1);

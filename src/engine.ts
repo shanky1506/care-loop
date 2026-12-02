@@ -37,6 +37,9 @@ export const fmtLine = (l: LogLine, withDetail = true) =>
   `${stamp(l.at)} [${l.tag}] ${l.text}` +
   (withDetail && l.detail ? "\n" + l.detail.split("\n").map((s) => "        │ " + s).join("\n") : "");
 
+/** A short, log-friendly form of an error. */
+const errorText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 80);
+
 const PCP = `${CASE.pcp.practice} ${CASE.pcp.phone}`;
 
 // ---------------- fixed scripts (no LLM decides what to ask) ----------------
@@ -218,7 +221,12 @@ export class Engine {
         break;
       }
       this.now = event.at;
-      await event.fn();
+      try {
+        await event.fn();
+      } catch (e) {
+        // One failed step must not take the whole case down; a person picks it up.
+        await this.escalate(`A step failed with an error (${errorText(e)})`, "Check the log for the step that failed and finish it by hand.");
+      }
     }
     // Running out of time with steps still scheduled must reach a person, not end quietly.
     if (outOfTime && this.outcome === "open") {
@@ -237,7 +245,7 @@ export class Engine {
     try {
       return await extract(schema, system, text, () => stub);
     } catch (e) {
-      this.line("RULE", `Could not read the ${what} (${String((e as Error).message).slice(0, 80)}); treating it as unknown.`);
+      this.line("RULE", `Could not read the ${what} (${errorText(e)}); treating it as unknown.`);
       return fallback;
     }
   }
@@ -568,7 +576,13 @@ export class Engine {
 
   private async writeGuarded(kind: PatientKind, facts: Record<string, unknown>, template: string) {
     for (let i = 0; i < 2; i++) {
-      const text = await write(PROMPTS.sms, `Message type: ${kind}\nFacts (JSON): ${JSON.stringify(facts)}`, () => template);
+      let text: string;
+      try {
+        text = await write(PROMPTS.sms, `Message type: ${kind}\nFacts (JSON): ${JSON.stringify(facts)}`, () => template);
+      } catch (e) {
+        this.line("RULE", `Could not write the SMS (${errorText(e)}); sending the fixed template.`);
+        return template;
+      }
       const stray = strayNumbers(text, facts);
       if (!stray.length) {
         this.line("LLM", `Wrote SMS (${kind}); number guard passed.`);
@@ -647,12 +661,18 @@ export class Engine {
   private async escalate(reason: string, needed: string) {
     const recent = this.log.slice(-25).map((l) => fmtLine(l, false)).join("\n");
     const stub = `What happened: ${reason}.\nWhat we need from you: ${needed}\nCase state: ${JSON.stringify(this.stateSummary())}\nRecent log:\n${recent}`;
-    const brief = await write(
-      PROMPTS.brief,
-      `Patient: ${CASE.patient.name}, ${CASE.patient.age}, ${CASE.coverage}, needs ${CASE.equipment.description} (${CASE.equipment.hcpcs}). PCP: ${CASE.pcp.name}, ${PCP}.\n` +
-        `Reason for escalation: ${reason}\nNeeded from a person: ${needed}\nCase state: ${JSON.stringify(this.stateSummary())}\nEvent log (oldest first):\n${recent}`,
-      () => stub,
-    );
+    let brief: string;
+    try {
+      brief = await write(
+        PROMPTS.brief,
+        `Patient: ${CASE.patient.name}, ${CASE.patient.age}, ${CASE.coverage}, needs ${CASE.equipment.description} (${CASE.equipment.hcpcs}). PCP: ${CASE.pcp.name}, ${PCP}.\n` +
+          `Reason for escalation: ${reason}\nNeeded from a person: ${needed}\nCase state: ${JSON.stringify(this.stateSummary())}\nEvent log (oldest first):\n${recent}`,
+        () => stub,
+      );
+    } catch (e) {
+      this.line("RULE", `Could not write the brief (${errorText(e)}); using the plain one.`);
+      brief = stub;
+    }
     this.escalations.push({ at: stamp(this.now), reason, needed, brief });
     this.line("HUMAN", `Escalated to the care-advocate inbox: ${reason}. Unblocked loops keep running.`, brief);
   }
