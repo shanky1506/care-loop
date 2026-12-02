@@ -45,18 +45,21 @@ export function quoteIsInText(quote: string | null | undefined, text: string): b
 /**
  * A call transcript with Care Loop's own lines removed, so quoting our question
  * ("…K0001, in stock?") can't count as the other party's answer. A line without
- * a "Speaker:" label belongs to the speaker before it.
+ * a "Speaker:" label belongs to the speaker before it. Labels may carry a bullet
+ * or a "[00:12]" timestamp. On a call where we spoke (`weSpoke`), if no line is
+ * labeled as Care Loop ("Speaker 1:", "Agent:"), we can't tell who said what, so
+ * nothing counts as their words.
  */
-export function theirWords(transcript: string): string {
+export function theirWords(transcript: string, weSpoke = true): string {
   let ours = false;
-  return transcript
-    .split("\n")
-    .filter((line) => {
-      const label = line.match(/^\s*\**([A-Za-z][A-Za-z .'()-]{0,40})\**:/);
-      if (label) ours = label[1].trim().toLowerCase().startsWith("care loop");
-      return !ours;
-    })
-    .join("\n");
+  let foundUs = false;
+  const kept = transcript.split("\n").filter((line) => {
+    const label = line.match(/^\s*(?:[-*•>]\s*)?(?:\[[^\]]*\]\s*)?\**([A-Za-z][A-Za-z0-9 .'()-]{0,40})\**:/);
+    if (label) ours = label[1].replace(/[^a-z]/gi, "").toLowerCase().startsWith("careloop");
+    if (ours) foundUs = true;
+    return !ours;
+  });
+  return foundUs || !weSpoke ? kept.join("\n") : "";
 }
 
 /**
@@ -81,13 +84,14 @@ export type YesNo = "yes" | "no" | "unknown";
 export type Fact<T> = { value: T; evidence: string | null };
 
 /**
- * Drop any extracted fact whose quote is not in the transcript, whose number is not
- * in its quote, or which says "yes" from a line that says no.
+ * Drop any extracted fact whose quote is not in the transcript, is words from our
+ * own script (`ours`), whose number is not in its quote, or which says "yes" from a
+ * line that says no.
  */
-export function verifyFact<T extends YesNo | number | string | null>(f: Fact<T>, text: string): Fact<T> {
+export function verifyFact<T extends YesNo | number | string | null>(f: Fact<T>, text: string, ours = ""): Fact<T> {
   const unknown = (typeof f.value === "number" || f.value === null ? null : "unknown") as T;
   if (f.value === "unknown" || f.value === null) return { value: unknown, evidence: null };
-  if (!quoteIsInText(f.evidence, text)) return { value: unknown, evidence: null };
+  if (!quoteIsInText(f.evidence, text) || quoteIsInText(f.evidence, ours)) return { value: unknown, evidence: null };
   if (typeof f.value === "number" && !numbersIn(f.evidence!).includes(f.value)) return { value: unknown, evidence: null };
   if (f.value === "yes" && quoteIsFromNegatedLine(f.evidence!, text)) return { value: unknown, evidence: null };
   return f;

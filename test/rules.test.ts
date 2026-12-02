@@ -71,6 +71,24 @@ test("evidence: quoting our own question doesn't count as the rep's answer", () 
   assert.equal(R.verifyFact({ value: "no", evidence: "out of stock on the K0001 standard chairs" }, repSaid).value, "no");
 });
 
+test("evidence: our lines are found under other label styles, and unknown labels fail closed", () => {
+  const rep = "Rep: Yes, we have standard K0001 chairs in stock.";
+  for (const us of ["[00:12] Care Loop:", "- Care Loop:", "CareLoop:", "**Care Loop**:"]) {
+    const said = R.theirWords(`${us} Do you have a standard manual wheelchair, HCPCS K0001, in stock?\n${rep}`);
+    assert.equal(R.verifyFact({ value: "yes", evidence: "HCPCS K0001, in stock" }, said).value, "unknown", us);
+    assert.equal(R.verifyFact({ value: "yes", evidence: "standard K0001 chairs in stock" }, said).value, "yes", us);
+  }
+  // No line labeled as us: we can't tell who said what, so nothing counts.
+  assert.equal(R.theirWords("Speaker 1: Do you have it in stock?\nSpeaker 2: Yes, in stock."), "");
+  assert.equal(R.theirWords("Agent: Do you have it in stock?\nRep: Yes, in stock."), "");
+  // An inbound call where only they speak keeps their lines.
+  assert.equal(R.theirWords("Rep: Delivery is Tuesday, December 8.", false), "Rep: Delivery is Tuesday, December 8.");
+  // A quote that is words from our own script is rejected even if it slips into the text.
+  const script = "Do you accept Medicare assignment?";
+  assert.equal(R.verifyFact({ value: "yes", evidence: "accept Medicare assignment" }, "Rep: We accept Medicare assignment.", script).value, "unknown");
+  assert.equal(R.verifyFact({ value: "yes", evidence: "We accept Medicare assignment" }, "Rep: We accept Medicare assignment.", script).value, "yes");
+});
+
 test("qualify: any 'no' disqualifies; unknowns and a share that isn't 20% are unclear", () => {
   const yes = { value: "yes" as const, evidence: "x" };
   const f: R.SupplierFacts = {

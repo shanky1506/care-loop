@@ -303,7 +303,7 @@ export class Engine {
     const repSaid = theirWords(call.transcript);
     const keys = Object.keys(raw) as (keyof SupplierFacts)[];
     const facts = Object.fromEntries(
-      keys.map((k) => [k, verifyFact(raw[k] as Fact<YesNo | number | null>, repSaid)]),
+      keys.map((k) => [k, verifyFact(raw[k] as Fact<YesNo | number | null>, repSaid, SUPPLIER_SCRIPT.join("\n"))]),
     ) as SupplierFacts;
     const show = (k: keyof SupplierFacts) => String(facts[k].value);
     this.line(
@@ -372,7 +372,7 @@ export class Engine {
     const { transcript, stub } = await this.world.callOffice(this.now, ASK_OFFICE);
     this.line("MOCK", `Called ${PCP} (follow-up ${this.order.checks} of ${sched.length}).`, transcript);
     const reply = await this.read("office call", OfficeSchema, PROMPTS.office, transcript, stub, { order_request_received: "unknown", order_signed: "unknown", evidence: null });
-    const quoteFound = quoteIsInText(reply.evidence, theirWords(transcript));
+    const quoteFound = quoteIsInText(reply.evidence, theirWords(transcript)) && !quoteIsInText(reply.evidence, ASK_OFFICE);
     const received = quoteFound ? reply.order_request_received : "unknown";
     const signed = quoteFound ? reply.order_signed : "unknown";
     this.line("LLM", `Read call → request received: ${received}, signed: ${signed}`, quoteFound ? `evidence: "${reply.evidence}"` : "evidence not found in transcript → unknown");
@@ -500,7 +500,7 @@ export class Engine {
     const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(longDate(this.now)), transcript, stub, { delivery_date: null, billing_code: null, evidence: null });
 
     // Accept the date only if the rep said it, naming its month and day, and it's a plausible weekday.
-    const repSaid = theirWords(transcript);
+    const repSaid = theirWords(transcript, false); // they called us; we may not speak at all
     const dateIsBacked = quoteIsInText(call.evidence, repSaid) && deliveryDateIsBacked(call.delivery_date, call.evidence, this.now);
     const date = dateIsBacked ? call.delivery_date : null;
     // Accept the billing code only if the rep actually said it.
