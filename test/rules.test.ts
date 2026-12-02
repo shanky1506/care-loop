@@ -161,6 +161,9 @@ const scenarios: Record<string, Scenario> = Object.fromEntries(
 const run = async (name: string) => {
   const e = new Engine(scenarios[name]);
   await e.run();
+  // A bug in a step is caught and escalated so the case survives; it must still fail the tests.
+  const failed = e.log.find((l) => / threw an error\.$/.test(l.text));
+  assert.equal(failed, undefined, failed?.detail ?? "");
   return e;
 };
 
@@ -233,6 +236,20 @@ test("a model outage doesn't crash the case: texts and briefs fall back, reads b
     setOffline(true);
     if (key !== undefined) process.env.OPENROUTER_API_KEY = key;
   }
+});
+
+test("a step that throws escalates with its name, and its stack is in the log", async () => {
+  let thrown = false;
+  const e = new Engine(scenarios.realistic, (l) => {
+    if (!thrown && l.text.startsWith("Delivery booked")) {
+      thrown = true;
+      throw new TypeError("boom");
+    }
+  });
+  await e.run();
+  assert.equal(e.escalations.length, 1);
+  assert.match(e.escalations[0].reason, /^Step "\[MOCK\] .* calls back" failed with an error \(boom\)/);
+  assert.ok(e.log.some((l) => /^TypeError: boom\n\s+at /.test(l.detail ?? "")));
 });
 
 test("scenario patient-quiet: cost explained with the quoted number, then escalated", async () => {

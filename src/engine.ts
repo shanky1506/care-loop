@@ -141,7 +141,7 @@ type PatientKind = "intro" | "delivery_booked" | "follow_up" | "explain_cost" | 
  * catch "your plan covers the rest" in words, so the model doesn't write these.
  */
 const TEMPLATE_ONLY: PatientKind[] = ["delivery_booked", "follow_up", "explain_cost"];
-type TimedEvent = { at: Date; seq: number; fn: () => unknown };
+type TimedEvent = { at: Date; seq: number; label: string; fn: () => unknown };
 
 export class Engine {
   now = START;
@@ -171,15 +171,16 @@ export class Engine {
     private onLine: (l: LogLine) => void = () => {},
   ) {
     this.world = new MockWorld(scenario, {
-      at: (when, _label, fn) => this.at(when, fn),
+      at: (when, label, fn) => this.at(when, label, fn),
       orderDocument: (t, stub) => this.onOrderDocument(t, stub),
       supplierCallback: (id, t, stub) => this.onSupplierCallback(id, t, stub),
       patientReply: (t, stub) => this.onPatientReply(t, stub),
     });
   }
 
-  private at(when: Date, fn: () => unknown) {
-    this.queue.push({ at: when, seq: this.seq++, fn });
+  /** Schedule `fn` at `when`. The label names the step if it fails. */
+  private at(when: Date, label: string, fn: () => unknown) {
+    this.queue.push({ at: when, seq: this.seq++, label, fn });
   }
   private line(tag: Tag, text: string, detail?: string) {
     const l = { at: this.now, tag, text, detail };
@@ -193,12 +194,12 @@ export class Engine {
     this.line("RULE", `Case opened: ${CASE.patient.name}, ${CASE.patient.age}, ${CASE.coverage}. Needs ${CASE.equipment.description} (${CASE.equipment.hcpcs}). ${CASE.status}.`);
 
     // Start the three loops at opening time.
-    this.at(opening, () => {
+    this.at(opening, "fax the order request", () => {
       this.requestOrder();
-      this.at(addBusinessDays(this.now, POLICY.orderNudgeScheduleBusinessDays[0]), () => this.orderCheck());
+      this.at(addBusinessDays(this.now, POLICY.orderNudgeScheduleBusinessDays[0]), "order follow-up", () => this.orderCheck());
     });
-    this.at(opening, () => this.sendPatient("intro", false));
-    this.at(opening, () => this.supplierTick());
+    this.at(opening, "intro text", () => this.sendPatient("intro", false));
+    this.at(opening, "supplier calls", () => this.supplierTick());
 
     // Run events in time order (ties: first queued, first run), one at a time.
     const giveUpAt = addBusinessDays(opening, POLICY.caseMaxBusinessDays);
@@ -215,7 +216,9 @@ export class Engine {
         await event.fn();
       } catch (e) {
         // One failed step must not take the whole case down; a person picks it up.
-        await this.escalate(`A step failed with an error (${errorText(e)})`, "Check the log for the step that failed and finish it by hand.");
+        // The stack goes in the log so a bug here is visible, not just an escalation.
+        this.line("RULE", `Step "${event.label}" threw an error.`, (e as Error)?.stack ?? String(e));
+        await this.escalate(`Step "${event.label}" failed with an error (${errorText(e)})`, "Check the log for the step that failed and finish it by hand.");
       }
     }
     // Running out of time with steps still scheduled must reach a person, not end quietly.
@@ -260,7 +263,7 @@ export class Engine {
     if (!open.length) return this.suppliersExhausted();
     open.sort((a, b) => a.nextDue.getTime() - b.nextDue.getTime() || a.id - b.id);
     const next = open[0];
-    if (next.nextDue > this.now) return this.at(nextOpen(next.nextDue), () => this.supplierTick());
+    if (next.nextDue > this.now) return this.at(nextOpen(next.nextDue), "supplier calls", () => this.supplierTick());
 
     await this.callSupplier(next);
 
@@ -271,7 +274,7 @@ export class Engine {
       this.line("RULE", `Supplier loop done: ${ready.map((s) => s.name).join(" + ")} qualified${wanted > 1 ? " (primary + live backup)" : ""}. Stop calling.`);
       return;
     }
-    this.at(nextOpen(addMinutes(this.now, POLICY.supplierCallMinutes)), () => this.supplierTick());
+    this.at(nextOpen(addMinutes(this.now, POLICY.supplierCallMinutes)), "supplier calls", () => this.supplierTick());
   }
 
   private async callSupplier(s: SupplierState) {
@@ -379,7 +382,7 @@ export class Engine {
 
     if (signed === "yes") {
       this.line("RULE", "Office says it's signed and faxing it back. Wait up to 4 business hours for the fax.");
-      this.at(addBusinessHours(this.now, 4), () => this.orderFaxDeadline());
+      this.at(addBusinessHours(this.now, 4), "promised fax deadline", () => this.orderFaxDeadline());
       return;
     }
     if (received === "no") {
@@ -391,7 +394,7 @@ export class Engine {
     if (this.order.checks >= sched.length) return this.escalateOrder();
     const next = addBusinessDays(this.now, sched[this.order.checks]);
     this.line("RULE", `Next follow-up ${stamp(next)}.`);
-    this.at(next, () => this.orderCheck());
+    this.at(next, "order follow-up", () => this.orderCheck());
   }
 
   private async orderFaxDeadline() {
@@ -440,7 +443,7 @@ export class Engine {
     const transcript = await this.world.requestCorrection(this.now, problems.join("; "));
     this.line("MOCK", `Faxed a correction request to ${PCP} and called to flag it.`, transcript);
     const seen = this.order.docsReceived;
-    this.at(addBusinessDays(this.now, 1), async () => {
+    this.at(addBusinessDays(this.now, 1), "corrected order deadline", async () => {
       if (this.order.status !== "requested" || this.order.docsReceived > seen) return;
       this.order.status = "escalated";
       await this.escalate("PCP office did not send a corrected order within 1 business day", `Ask Dr. Chen's office to fix: ${problems.join("; ")}.`);
@@ -460,7 +463,7 @@ export class Engine {
     const transcript = await this.world.handOff(pick.id, this.now, this.order.code!);
     this.line("MOCK", `Faxed the signed order to ${pick.name} and called to schedule.`, transcript);
     const id = pick.id;
-    this.at(addBusinessHours(this.now, POLICY.supplierConfirmWithinBusinessHours), () => this.supplierDeadline(id));
+    this.at(addBusinessHours(this.now, POLICY.supplierConfirmWithinBusinessHours), "delivery date deadline", () => this.supplierDeadline(id));
   }
 
   private async supplierDeadline(id: number): Promise<void> {
@@ -471,7 +474,7 @@ export class Engine {
     if (check.answered && !this.match.checked.includes(id)) {
       this.match.checked.push(id);
       this.line("MOCK", `${s.name} answered: still scheduling.`);
-      this.at(addBusinessHours(this.now, POLICY.supplierConfirmWithinBusinessHours), () => this.supplierDeadline(id));
+      this.at(addBusinessHours(this.now, POLICY.supplierConfirmWithinBusinessHours), "delivery date deadline", () => this.supplierDeadline(id));
       return;
     }
     this.line("MOCK", `Called ${s.name}: no answer.`);
@@ -521,7 +524,7 @@ export class Engine {
     this.match.deliveryDate = date;
     const when = new Date(`${date}T13:00:00Z`);
     this.line("RULE", `Delivery booked: ${longDate(when)} with ${s.name}. Claim code ${code} matches the signed order.`);
-    this.at(when, () => this.deliver(id));
+    this.at(when, "delivery day", () => this.deliver(id));
     await this.sendPatient("delivery_booked", true);
   }
 
@@ -610,7 +613,7 @@ export class Engine {
     if (!asksReply) return;
     const id = ++this.askSeq;
     this.waitingFor = id;
-    this.at(addBusinessHours(this.now, POLICY.patientRetryBusinessHours), () => this.patientNoReply(id));
+    this.at(addBusinessHours(this.now, POLICY.patientRetryBusinessHours), "patient reply deadline", () => this.patientNoReply(id));
   }
 
   private async patientNoReply(id: number) {

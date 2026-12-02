@@ -10,6 +10,8 @@ import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import type { z } from "zod";
 
 export const MODEL = process.env.CARE_LOOP_MODEL ?? "openai/gpt-6-luna";
+/** A hung request fails after this, so one slow call can't stall the case. */
+const TIMEOUT_MS = 30_000;
 let offline = false;
 let calls = 0;
 let tokensIn = 0;
@@ -50,6 +52,7 @@ export async function extract<S extends z.ZodType>(
         prompt,
         temperature: 0,
         output: Output.object({ schema }),
+        abortSignal: AbortSignal.timeout(TIMEOUT_MS),
       });
       count(usage);
       return schema.parse(output);
@@ -67,7 +70,7 @@ export async function write(system: string, prompt: string, stub: () => string):
   let lastErr: unknown;
   for (let i = 0; i < 2; i++) {
     try {
-      const { text, usage } = await generateText({ model: model(), system, prompt, temperature: 0.4 });
+      const { text, usage } = await generateText({ model: model(), system, prompt, temperature: 0.4, abortSignal: AbortSignal.timeout(TIMEOUT_MS) });
       count(usage);
       return text.trim();
     } catch (e) {
