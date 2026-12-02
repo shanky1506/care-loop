@@ -14,7 +14,7 @@ import {
   afterNoAnswer,
   afterUnclear,
   claimCodeMatches,
-  numbersIn,
+  deliveryDateIsBacked,
   patientCost,
   qualify,
   quoteIsInText,
@@ -473,13 +473,12 @@ export class Engine {
     if (this.match.supplier !== id || this.match.status !== "handed_off") return this.line("RULE", `Ignore: ${s.name} is no longer the active supplier.`);
     const call = await this.read("supplier callback", SchedSchema, PROMPTS.sched(longDate(this.now)), transcript, stub, { delivery_date: null, billing_code: null, evidence: null });
 
-    // Accept the date only if it is YYYY-MM-DD, its quote is in the call, and the quote holds its day of the month.
-    const isIsoDate = !!call.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(call.delivery_date);
-    const dateIsBacked =
-      isIsoDate && quoteIsInText(call.evidence, theirWords(transcript)) && numbersIn(call.evidence!).includes(Number(call.delivery_date!.slice(8)));
+    // Accept the date only if the rep said it, naming its month and day, and it's a plausible weekday.
+    const repSaid = theirWords(transcript);
+    const dateIsBacked = quoteIsInText(call.evidence, repSaid) && deliveryDateIsBacked(call.delivery_date, call.evidence, this.now);
     const date = dateIsBacked ? call.delivery_date : null;
-    // Accept the billing code only if it was actually said on the call.
-    const codeWasSaid = !!call.billing_code && theirWords(transcript).toUpperCase().includes(call.billing_code.toUpperCase());
+    // Accept the billing code only if the rep actually said it.
+    const codeWasSaid = !!call.billing_code && repSaid.toUpperCase().includes(call.billing_code.toUpperCase());
     const code = codeWasSaid ? call.billing_code : null;
     this.line("LLM", `Read call → delivery date: ${date ?? "unclear"}, billing code: ${code ?? "unclear"}`, call.evidence ? `evidence: "${call.evidence}"` : undefined);
 

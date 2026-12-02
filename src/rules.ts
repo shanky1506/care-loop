@@ -1,6 +1,8 @@
 // Deterministic policy. Every decision the engine makes comes from here or
 // from engine.ts; the LLM never decides what happens next.
 
+import { MONTHS } from "./clock.ts";
+
 export const POLICY = {
   supplierCallMinutes: 15,
   supplierRetryBusinessHours: 4,
@@ -9,6 +11,7 @@ export const POLICY = {
   orderNudgeScheduleBusinessDays: [1, 2, 2], // 3 nudges over ~5 business days, then escalate
   orderMaxWrongVersions: 2, // second wrong order -> human
   supplierConfirmWithinBusinessHours: 8, // "yes" must turn into a scheduled date within 1 business day
+  deliveryMaxDaysOut: 30, // a booked date further out than this is treated as a misread
   patientRetryBusinessHours: 4,
   patientMaxUnanswered: 3, // first ask + 2 follow-ups
   coinsurance: 0.2,
@@ -130,6 +133,26 @@ export function validateOrder(o: OrderFacts, expected: { patient: string; hcpcs:
   if (!o.practitioner_npi || !/^\d{10}$/.test(o.practitioner_npi)) problems.push("practitioner NPI must be 10 digits");
   if (o.signed !== "yes") problems.push("practitioner signature is missing");
   return problems;
+}
+
+// ---------- delivery date ----------
+
+/**
+ * A delivery date read from a supplier's call counts only if its quote names the
+ * month and the day, and the date is a weekday within POLICY.deliveryMaxDaysOut.
+ * Checking just the day let "December 8" back a misread 2027-01-08.
+ */
+export function deliveryDateIsBacked(date: string | null, quote: string | null, today: Date): boolean {
+  if (!date || !quote || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const d = new Date(`${date}T12:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== date) return false; // e.g. 2026-02-31
+  const month = MONTHS[d.getUTCMonth()].toLowerCase();
+  const q = quote.toLowerCase();
+  const namesMonth = q.includes(month) || new RegExp(`\\b${month.slice(0, 3)}\\b`).test(q);
+  const namesDay = numbersIn(quote).includes(d.getUTCDate());
+  const weekday = d.getUTCDay() >= 1 && d.getUTCDay() <= 5;
+  const daysOut = (d.getTime() - today.getTime()) / 86_400_000;
+  return namesMonth && namesDay && weekday && daysOut > 0 && daysOut <= POLICY.deliveryMaxDaysOut;
 }
 
 /** The claim must carry the same code as the signed order. */

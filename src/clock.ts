@@ -35,7 +35,7 @@ export const addBusinessDays = (d: Date, days: number) => addBusinessHours(d, da
 export const addMinutes = (d: Date, m: number) => new Date(d.getTime() + m * 60000);
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export const stamp = (d: Date) =>

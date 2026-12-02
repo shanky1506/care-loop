@@ -73,6 +73,18 @@ test("qualify: any 'no' disqualifies; unknowns and a share that isn't 20% are un
   assert.equal(R.qualify({ ...f, patient_monthly_share: { value: 14.2, evidence: "x" } }).verdict, "unclear");
 });
 
+test("delivery date: the quote must name the month and day of a near-future weekday", () => {
+  const today = new Date("2026-12-03T12:00:00Z"); // Thursday
+  const quote = "We have her delivery set for Tuesday, December 8, between 12 and 4.";
+  assert.equal(R.deliveryDateIsBacked("2026-12-08", quote, today), true);
+  assert.equal(R.deliveryDateIsBacked("2026-12-08", "Delivery is Tue Dec 8.", today), true);
+  assert.equal(R.deliveryDateIsBacked("2027-01-08", quote, today), false); // right day, wrong month
+  assert.equal(R.deliveryDateIsBacked("2027-12-08", quote, today), false); // right month and day, wrong year
+  assert.equal(R.deliveryDateIsBacked("2026-12-12", "Saturday, December 12 works.", today), false); // weekend
+  assert.equal(R.deliveryDateIsBacked("2026-12-01", "It went out Tuesday, December 1.", today), false); // past
+  assert.equal(R.deliveryDateIsBacked("2026-12-08", "We'll come Tuesday the 8th.", today), false); // no month: unclear
+});
+
 test("number guard: flags invented amounts and dates, allows the ones in the facts", () => {
   const facts = { delivery_date: "Friday, December 4", monthly_share_usd: "5.68" };
   assert.deepEqual(R.strayNumbers("Your share is $5.68 a month, delivery Friday December 4.", facts), []);
