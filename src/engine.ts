@@ -142,6 +142,12 @@ type SupplierState = {
   facts?: SupplierFacts;
 };
 type PatientKind = "intro" | "delivery_booked" | "follow_up" | "explain_cost" | "delivered";
+/**
+ * Texts that carry her money or her delivery date go out from a fixed template.
+ * The number guard can't tell "$20" (a real number, wrong place) from "$5.68", or
+ * catch "your plan covers the rest" in words, so the model doesn't write these.
+ */
+const TEMPLATE_ONLY: PatientKind[] = ["delivery_booked", "follow_up", "explain_cost"];
 type TimedEvent = { at: Date; seq: number; fn: () => unknown };
 
 export class Engine {
@@ -576,7 +582,13 @@ export class Engine {
 
   private async sendPatient(kind: PatientKind, asksReply: boolean) {
     const { facts, template } = this.patientFacts(kind);
-    const text = await this.writeGuarded(kind, facts, template);
+    let text: string;
+    if (TEMPLATE_ONLY.includes(kind)) {
+      text = template;
+      this.line("RULE", `SMS (${kind}) carries her cost or delivery date → fixed template, no model.`);
+    } else {
+      text = await this.writeGuarded(kind, facts, template);
+    }
     this.patient.sms.push({ at: stamp(this.now), kind, text });
     this.line("MOCK", `SMS to Eleanor (${kind}).`, text);
     this.world.textPatient(this.now, asksReply);

@@ -172,4 +172,7 @@ test("scenario patient-quiet: cost explained with the quoted number, then escala
   assert.match(e.escalations[0].reason, /not replied/);
   const explain = e.patient.sms.find((m) => m.kind === "explain_cost");
   assert.match(explain!.text, /\$5\.68/);
+  // Texts with her cost or delivery date never go through the model.
+  const modelWrote = e.log.filter((l) => l.tag === "LLM" && l.text.startsWith("Wrote SMS")).map((l) => l.text);
+  assert.deepEqual(modelWrote, ["Wrote SMS (intro); number guard passed."]);
 });

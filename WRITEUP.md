@@ -24,7 +24,7 @@ I built the whole loop end to end rather than one piece in depth. The brief's fa
 | Reading the faxed order | Yes | The HCPCS code and NPI must literally appear in the document. A deterministic validator decides |
 | Claim code vs. order | No | Exact match |
 | What Eleanor owes | No | The supplier's quoted 20%, checked against the quoted approved amount. The model never produces a number |
-| Texts to Eleanor | Yes | A number guard rejects any digit (amount, date, phone) not in the facts. It retries once, then falls back to a fixed template |
+| Texts to Eleanor | Only the intro and "delivered" texts | Any text with her cost or delivery date is a fixed template filled from facts. The model-written ones pass a number guard that rejects any digit not in the facts; it retries once, then falls back to a fixed template |
 | Eleanor's replies | Yes, sorted into 5 categories | A rule maps each category to an action. Medical or distress always escalates |
 | Handoff brief | Yes | Written from the event log and state. Only the human reads it |
 
