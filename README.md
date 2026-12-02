@@ -6,7 +6,7 @@ The engine and the rules are deterministic and run on a simulated business-hours
 
 ## Run
 
-Needs Node 22+.
+Needs Node 22.9+.
 
 ```bash
 npm install

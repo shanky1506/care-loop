@@ -1,6 +1,6 @@
 {
   "name": "realistic",
-  "description": "Messy but normal: 3 suppliers don't pick up, 2 not taking new patients, 1 out of stock, 1 outside her area, 2 qualify. Order signed after one nudge. No human needed.",
+  "description": "Messy but normal: 3 suppliers don't pick up, 2 not taking new patients, 1 out of stock, 1 outside her area, 2 qualify. Order signed on the second follow-up. No human needed.",
   "suppliers": {
     "1": { "pickup": [false], "newPatients": false },
     "2": { "newPatients": false },

@@ -19,9 +19,10 @@ I built the whole loop end to end rather than one piece in depth. The brief's fa
 | Step | LLM? | Guardrail |
 |---|---|---|
 | What to ask a supplier or the office | No, fixed script | — |
-| Reading a call transcript | Yes, structured output with a verbatim evidence quote per field, and "unknown" allowed | The quote must appear in the transcript, and any number must appear in the quote. Otherwise the field becomes unknown, and an unknown blocking fact means a call-back |
+| Reading a call transcript | Yes, structured output with a verbatim evidence quote per field, and "unknown" allowed | The quote must appear in the other party's own lines (a quote of our question doesn't count), and any number must appear in the quote. Otherwise the field becomes unknown, and an unknown blocking fact means a call-back |
 | Who to call next, retries, deadlines, backup switch | No | `rules.ts` / `engine.ts` |
 | Reading the faxed order | Yes | The HCPCS code and NPI must literally appear in the document. A deterministic validator decides |
+| Reading the supplier's delivery date | Yes | The quote must be the rep's words and name the month and day; the date must be a weekday within 30 days. Otherwise a person confirms it |
 | Claim code vs. order | No | Exact match |
 | What Eleanor owes | No | The supplier's quoted 20%, checked against the quoted approved amount. The model never produces a number |
 | Texts to Eleanor | Only the intro and "delivered" texts | Any text with her cost or delivery date is a fixed template filled from facts. The model-written ones pass a number guard that rejects any digit not in the facts; it retries once, then falls back to a fixed template |
@@ -30,7 +31,7 @@ I built the whole loop end to end rather than one piece in depth. The brief's fa
 
 The model is `openai/gpt-6-luna` through OpenRouter: OpenAI's smallest current model, with native structured outputs, at $0.10 per million input tokens and $0.50 per million output tokens. I started on `gpt-oss-20b`, which is even cheaper, but in about 1 of 6 calls it wrapped its evidence quotes in quotation marks; the evidence check now strips those. The checks are what make a small model safe here, and `CARE_LOOP_MODEL` swaps it with one env var.
 
-**When a human is pulled in:** no supplier left; the order is still not in hand after the follow-up ladder; the order is wrong twice or not corrected; the supplier's code doesn't match the order; a delivery date can't be confirmed; Eleanor is silent after 3 texts; or she replies with anything medical, a reschedule, or something unknown. Every escalation writes a brief: what happened, what was tried, what's needed, and the recommended action. Loops that aren't blocked keep running.
+**When a human is pulled in:** no supplier left; the order is still not in hand after the follow-up ladder; the order is wrong twice or not corrected; the supplier's code doesn't match the order; a delivery date can't be confirmed; Eleanor is silent after 3 texts; she replies with anything medical, a reschedule, or something unknown; a step fails with an error; or the case is still open after 20 business days. Every escalation writes a brief: what happened, what was tried, what's needed, and the recommended action. Loops that aren't blocked keep running.
 
 ## Technology and architecture
 
