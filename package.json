@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Prototype: an automated loop that works a Medicare DME case (manual wheelchair) end to end on a simulated clock.",
   "scripts": {
-    "demo": "tsx src/cli.ts",
+    "demo": "tsx --env-file-if-exists=.env src/cli.ts",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc"
   },

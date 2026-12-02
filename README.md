@@ -10,7 +10,7 @@ Needs Node 22+.
 
 ```bash
 npm install
-export OPENROUTER_API_KEY=sk-or-...        # real LLM calls (default model: openai/gpt-6-luna)
+export OPENROUTER_API_KEY=sk-or-...        # real LLM calls (default model: openai/gpt-6-luna); or put it in .env (gitignored)
 npm run demo                               # all 5 scenarios
 npm run demo -- --scenario realistic       # one scenario
 npm run demo -- --scenario lost-order --verbose   # also print every call transcript and fax
