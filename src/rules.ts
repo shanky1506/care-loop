@@ -59,15 +59,37 @@ export function theirWords(transcript: string): string {
     .join("\n");
 }
 
+/**
+ * True if the line the quote comes from says no. A model can quote "taking any new
+ * Medicare patients right now" out of "we're not taking any new Medicare patients
+ * right now", so a "yes" is checked against the speaker's whole line, not just the quote.
+ */
+export function quoteIsFromNegatedLine(quote: string, text: string): boolean {
+  const q = norm(quote.replace(/^[\"'“”‘’`]+|[\"'“”‘’`]+$/g, ""));
+  const lines = text.split("\n").map(norm).filter(Boolean);
+  // Same characters as norm(text), with line breaks kept, so a quote over two lines still lands.
+  const joined = lines.join("\n");
+  const start = joined.replace(/\n/g, " ").indexOf(q);
+  if (start < 0) return true; // can't place it: fail closed
+  const from = joined.lastIndexOf("\n", start) + 1;
+  const to = joined.indexOf("\n", start + q.length);
+  const said = joined.slice(from, to < 0 ? undefined : to);
+  return /\b(no|not|never|cannot|only|out of)\b|n't\b/.test(said);
+}
+
 export type YesNo = "yes" | "no" | "unknown";
 export type Fact<T> = { value: T; evidence: string | null };
 
-/** Drop any extracted fact whose quote is not in the transcript, or whose number is not in its quote. */
+/**
+ * Drop any extracted fact whose quote is not in the transcript, whose number is not
+ * in its quote, or which says "yes" from a line that says no.
+ */
 export function verifyFact<T extends YesNo | number | string | null>(f: Fact<T>, text: string): Fact<T> {
   const unknown = (typeof f.value === "number" || f.value === null ? null : "unknown") as T;
   if (f.value === "unknown" || f.value === null) return { value: unknown, evidence: null };
   if (!quoteIsInText(f.evidence, text)) return { value: unknown, evidence: null };
   if (typeof f.value === "number" && !numbersIn(f.evidence!).includes(f.value)) return { value: unknown, evidence: null };
+  if (f.value === "yes" && quoteIsFromNegatedLine(f.evidence!, text)) return { value: unknown, evidence: null };
   return f;
 }
 

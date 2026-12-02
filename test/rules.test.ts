@@ -42,6 +42,21 @@ test("evidence: a fact survives only if its quote is in the transcript and holds
   assert.equal(R.verifyFact({ value: 2, evidence: "deliver within 3 business days" }, t).value, null);
 });
 
+test("evidence: a 'yes' quoted out of a line that says no is rejected", () => {
+  const t = [
+    "Rep: Sorry, we're not taking any new Medicare patients right now.",
+    "Rep: We don't have K0001 chairs in stock,",
+    "we'd have to order them.",
+    "Rep: Yes, we deliver all over Chicago.",
+  ].join("\n");
+  assert.equal(R.verifyFact({ value: "yes", evidence: "taking any new Medicare patients right now" }, t).value, "unknown");
+  // A quote over a line break: the check covers both lines.
+  assert.equal(R.verifyFact({ value: "yes", evidence: "K0001 chairs in stock, we'd have to" }, t).value, "unknown");
+  assert.equal(R.verifyFact({ value: "yes", evidence: "we deliver all over Chicago" }, t).value, "yes");
+  // A "no" read from a negated line is what it should be.
+  assert.equal(R.verifyFact({ value: "no", evidence: "taking any new Medicare patients right now" }, t).value, "no");
+});
+
 test("evidence: quoting our own question doesn't count as the rep's answer", () => {
   const call = [
     "Care Loop: Do you have a standard manual wheelchair, HCPCS K0001,",
