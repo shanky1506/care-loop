@@ -202,13 +202,25 @@ export class Engine {
     this.at(opening, () => this.supplierTick());
 
     // Run events in time order (ties: first queued, first run), one at a time.
-    const giveUpAt = addBusinessDays(opening, 20);
+    const giveUpAt = addBusinessDays(opening, POLICY.caseMaxBusinessDays);
+    let outOfTime = false;
     while (this.queue.length && this.outcome === "open") {
       this.queue.sort((a, b) => a.at.getTime() - b.at.getTime() || a.seq - b.seq);
       const event = this.queue.shift()!;
-      if (event.at > giveUpAt) break;
+      if (event.at > giveUpAt) {
+        outOfTime = true;
+        break;
+      }
       this.now = event.at;
       await event.fn();
+    }
+    // Running out of time with steps still scheduled must reach a person, not end quietly.
+    if (outOfTime && this.outcome === "open") {
+      this.now = giveUpAt;
+      await this.escalate(
+        `Case still open after ${POLICY.caseMaxBusinessDays} business days, with automatic steps still scheduled`,
+        "Review the case log and decide the next step; the system has stopped working this case.",
+      );
     }
     if (this.outcome === "open")
       this.line("RULE", `No automatic work left. Case waits on a person (${this.escalations.length} item(s) in the care-advocate inbox).`);

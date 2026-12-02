@@ -14,6 +14,7 @@ export const POLICY = {
   deliveryMaxDaysOut: 30, // a booked date further out than this is treated as a misread
   patientRetryBusinessHours: 4,
   patientMaxUnanswered: 3, // first ask + 2 follow-ups
+  caseMaxBusinessDays: 20, // after this, a case still open goes to a person
   coinsurance: 0.2,
 };
 

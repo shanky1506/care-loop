@@ -150,6 +150,22 @@ test("scenario silent-supplier: backup takes over", async () => {
   assert.equal(e.match.supplier, 2);
 });
 
+test("running out of time with steps still scheduled escalates instead of ending quietly", async () => {
+  // Delivery is booked 19 business days out, which lands after the 20-business-day case limit.
+  const e = new Engine({
+    name: "slow-delivery",
+    description: "",
+    suppliers: { "1": { deliveryDays: 19 }, "2": { deliveryDays: 20 } },
+    pcp: { lostRequests: 0, signOnNudge: 1, orders: ["K0001"] },
+    patient: { replies: ["confirm"] },
+  });
+  await e.run();
+  assert.equal(e.outcome, "open");
+  assert.equal(e.match.status, "scheduled");
+  assert.equal(e.escalations.length, 1);
+  assert.match(e.escalations[0].reason, /still open after 20 business days/);
+});
+
 test("scenario patient-quiet: cost explained with the quoted number, then escalated", async () => {
   const e = await run("patient-quiet");
   assert.equal(e.escalations.length, 1);
