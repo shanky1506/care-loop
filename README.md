@@ -2,7 +2,7 @@
 
 A prototype that works one Medicare DME case on its own while the care advocate is asleep. The case is Eleanor Martinez, 72, Original Medicare Part B, who needs a standard manual wheelchair (K0001). The system calls suppliers, chases the written order, matches the two, books delivery, keeps Eleanor informed, and writes a brief for a human only when a rule says it has to.
 
-The engine and the rules are deterministic and run on a simulated business-hours clock. Every outside party (suppliers, the PCP office, fax, SMS, delivery) is a scripted **[MOCK]** world. The LLM has two jobs: reading messy text into facts, and writing plain text from facts. Rules make every decision. See [WRITEUP.md](WRITEUP.md) for the reasoning.
+The engine and the rules are deterministic and run on a simulated business-hours clock. Every outside party (suppliers, the PCP office, fax, SMS, delivery) is a scripted **[MOCK]** world. The LLM has two jobs: reading messy text into facts, and writing the handoff brief a person reads. Every text to Eleanor is a fixed template. Rules make every decision. See [WRITEUP.md](WRITEUP.md) for the reasoning.
 
 ## Run
 
@@ -47,7 +47,7 @@ Mon 12/07 09:00 [HUMAN] Escalated to the care-advocate inbox: ...               
 
 ```
 src/engine.ts   case state, timer queue, the three loops, match, escalation
-src/rules.ts    policy constants, evidence check, qualification, order validator, number guard, reply→action map
+src/rules.ts    policy constants, evidence check, qualification, order validator, delivery-date check, reply→action map
 src/llm.ts      the only model calls (Vercel AI SDK + OpenRouter); --offline stubs
 src/mock.ts     [MOCK] suppliers, PCP office, fax, SMS, delivery; hidden facts per scenario
 src/clock.ts    simulated Chicago business-hours clock
