@@ -20,6 +20,7 @@ import {
   quoteIsInText,
   rankSuppliers,
   strayNumbers,
+  theirWords,
   validateOrder,
   verifyFact,
   type Fact,
@@ -271,11 +272,12 @@ export class Engine {
     }
     this.line("MOCK", `Called ${s.name}: answered.`, call.transcript);
 
-    // The model reads the call; then every fact must prove itself against the transcript.
+    // The model reads the call; then every fact must prove itself against what the rep said.
     const raw = await this.read("supplier call", SupplierSchema, PROMPTS.supplier, call.transcript, call.stub, UNKNOWN_SUPPLIER_FACTS);
+    const repSaid = theirWords(call.transcript);
     const keys = Object.keys(raw) as (keyof SupplierFacts)[];
     const facts = Object.fromEntries(
-      keys.map((k) => [k, verifyFact(raw[k] as Fact<YesNo | number | null>, call.transcript)]),
+      keys.map((k) => [k, verifyFact(raw[k] as Fact<YesNo | number | null>, repSaid)]),
     ) as SupplierFacts;
     const show = (k: keyof SupplierFacts) => String(facts[k].value);
     this.line(
@@ -285,7 +287,7 @@ export class Engine {
       keys.filter((k) => facts[k].evidence).map((k) => `${k}: "${facts[k].evidence}"`).join("\n"),
     );
     const rejected = keys.filter((k) => raw[k].value !== facts[k].value);
-    if (rejected.length) this.line("RULE", `Evidence check: quote not found in transcript for ${rejected.join(", ")} → treated as unknown.`);
+    if (rejected.length) this.line("RULE", `Evidence check: quote not found in the rep's words for ${rejected.join(", ")} → treated as unknown.`);
 
     s.facts = facts;
     const result = qualify(facts);
@@ -344,7 +346,7 @@ export class Engine {
     const { transcript, stub } = await this.world.callOffice(this.now, ASK_OFFICE);
     this.line("MOCK", `Called ${PCP} (follow-up ${this.order.checks} of ${sched.length}).`, transcript);
     const reply = await this.read("office call", OfficeSchema, PROMPTS.office, transcript, stub, { order_request_received: "unknown", order_signed: "unknown", evidence: null });
-    const quoteFound = quoteIsInText(reply.evidence, transcript);
+    const quoteFound = quoteIsInText(reply.evidence, theirWords(transcript));
     const received = quoteFound ? reply.order_request_received : "unknown";
     const signed = quoteFound ? reply.order_signed : "unknown";
     this.line("LLM", `Read call → request received: ${received}, signed: ${signed}`, quoteFound ? `evidence: "${reply.evidence}"` : "evidence not found in transcript → unknown");
@@ -474,10 +476,10 @@ export class Engine {
     // Accept the date only if it is YYYY-MM-DD, its quote is in the call, and the quote holds its day of the month.
     const isIsoDate = !!call.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(call.delivery_date);
     const dateIsBacked =
-      isIsoDate && quoteIsInText(call.evidence, transcript) && numbersIn(call.evidence!).includes(Number(call.delivery_date!.slice(8)));
+      isIsoDate && quoteIsInText(call.evidence, theirWords(transcript)) && numbersIn(call.evidence!).includes(Number(call.delivery_date!.slice(8)));
     const date = dateIsBacked ? call.delivery_date : null;
     // Accept the billing code only if it was actually said on the call.
-    const codeWasSaid = !!call.billing_code && transcript.toUpperCase().includes(call.billing_code.toUpperCase());
+    const codeWasSaid = !!call.billing_code && theirWords(transcript).toUpperCase().includes(call.billing_code.toUpperCase());
     const code = codeWasSaid ? call.billing_code : null;
     this.line("LLM", `Read call → delivery date: ${date ?? "unclear"}, billing code: ${code ?? "unclear"}`, call.evidence ? `evidence: "${call.evidence}"` : undefined);
 

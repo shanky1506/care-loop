@@ -38,6 +38,23 @@ export function quoteIsInText(quote: string | null | undefined, text: string): b
   return norm(text).includes(norm(q));
 }
 
+/**
+ * A call transcript with Care Loop's own lines removed, so quoting our question
+ * ("…K0001, in stock?") can't count as the other party's answer. A line without
+ * a "Speaker:" label belongs to the speaker before it.
+ */
+export function theirWords(transcript: string): string {
+  let ours = false;
+  return transcript
+    .split("\n")
+    .filter((line) => {
+      const label = line.match(/^\s*\**([A-Za-z][A-Za-z .'()-]{0,40})\**:/);
+      if (label) ours = label[1].trim().toLowerCase().startsWith("care loop");
+      return !ours;
+    })
+    .join("\n");
+}
+
 export type YesNo = "yes" | "no" | "unknown";
 export type Fact<T> = { value: T; evidence: string | null };
 

@@ -42,6 +42,20 @@ test("evidence: a fact survives only if its quote is in the transcript and holds
   assert.equal(R.verifyFact({ value: 2, evidence: "deliver within 3 business days" }, t).value, null);
 });
 
+test("evidence: quoting our own question doesn't count as the rep's answer", () => {
+  const call = [
+    "Care Loop: Do you have a standard manual wheelchair, HCPCS K0001,",
+    "in stock?",
+    "Rep: We're out of stock on the K0001 standard chairs, backordered for weeks.",
+  ].join("\n");
+  const repSaid = R.theirWords(call);
+  // From our question (including its unlabeled second line): rejected.
+  assert.equal(R.verifyFact({ value: "yes", evidence: "standard manual wheelchair, HCPCS K0001" }, repSaid).value, "unknown");
+  assert.equal(R.verifyFact({ value: "yes", evidence: "in stock?" }, repSaid).value, "unknown");
+  // From the rep: accepted.
+  assert.equal(R.verifyFact({ value: "no", evidence: "out of stock on the K0001 standard chairs" }, repSaid).value, "no");
+});
+
 test("qualify: any 'no' disqualifies; unknowns and a share that isn't 20% are unclear", () => {
   const yes = { value: "yes" as const, evidence: "x" };
   const f: R.SupplierFacts = {
